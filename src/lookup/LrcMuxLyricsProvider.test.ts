@@ -97,10 +97,40 @@ describe('LrcMuxLyricsProvider', () => {
     })
     expect(fetch).toHaveBeenCalledWith(
       expect.objectContaining({
-        href: 'https://api.lrcmux.dev/get?artist=Invented+Artist&title=Invented+Track&album=Invented+Collection&duration=204&format=json&level=none',
+        href: 'https://api.lrcmux.dev/get?artist=Invented+Artist&title=Invented+Track&album=Invented+Collection&duration=204&format=json&level=line',
       }),
       expect.objectContaining({ method: 'GET', signal: undefined }),
     )
+  })
+
+  it('keeps finite line timings with their text and ignores invalid fields independently', async () => {
+    const fetch = vi.fn().mockResolvedValue(response(payload({
+      meta: { level: 'line' },
+      lines: [
+        { text: ' Opening ', start: 0, end: 1000.5 },
+        { text: '  ', start: 1500 },
+        { text: 'Middle', start: 2000, end: -1 },
+        { text: 'Outro', start: Infinity, end: 4000 },
+        { text: 'Untimed', start: '1000', end: NaN },
+      ],
+    })))
+    const id = createLrcMuxTrackSummary({ artist: 'Invented Artist', title: 'Invented Track' }).id
+    expect((await new LrcMuxLyricsProvider({ fetch }).getLyrics(id)).lines).toStrictEqual([
+      { id: '1', text: 'Opening', timeMs: 0, endMs: 1000.5 },
+      { id: '2', text: 'Middle', timeMs: 2000 },
+      { id: '3', text: 'Outro', endMs: 4000 },
+      { id: '4', text: 'Untimed' },
+    ])
+  })
+
+  it('honors meta.instrumental even when track.instrumental is false', async () => {
+    const fetch = vi.fn().mockResolvedValue(response(payload({
+      track: { ...payload().track, instrumental: false }, meta: { instrumental: true },
+    })))
+    const id = createLrcMuxTrackSummary({ artist: 'Invented Artist', title: 'Invented Track' }).id
+    await expect(new LrcMuxLyricsProvider({ fetch }).getLyrics(id)).rejects.toMatchObject({
+      name: 'LrcMuxLyricsUnavailableError', reason: 'instrumental',
+    })
   })
 
   it('does not perform catalog search, leaving candidate selection to a composite provider', async () => {

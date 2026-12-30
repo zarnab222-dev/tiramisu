@@ -1,5 +1,6 @@
 import type {
   LyricDocument,
+  LyricLine,
   LyricsProvider,
   LyricsSearchField,
   TrackSummary,
@@ -68,7 +69,7 @@ interface LrcMuxPayload {
     instrumental: boolean
   }
   attribution: {name: string; url?: string; via?: string}
-  lines: Array<{ text: string }>
+  lines: LyricLine[]
 }
 
 /**
@@ -176,8 +177,7 @@ export class LrcMuxLyricsProvider implements LyricsProvider {
       )
     }
 
-    const lines = normalizeLines(payload.lines)
-    if (lines.length === 0) {
+    if (payload.lines.length === 0) {
       throw new LrcMuxLyricsUnavailableError(
         `LrcMux returned no readable lyric lines for "${metadata.title}" (possibly instrumental).`,
       )
@@ -186,7 +186,7 @@ export class LrcMuxLyricsProvider implements LyricsProvider {
     return {
       track: {...createLrcMuxTrackSummary(metadata), lyricsAvailability: 'available'},
       attribution: payload.attribution,
-      lines: lines.map((text, index) => ({ id: String(index + 1), text })),
+      lines: payload.lines,
     }
   }
 
@@ -197,7 +197,7 @@ export class LrcMuxLyricsProvider implements LyricsProvider {
     if (metadata.album) url.searchParams.set('album', metadata.album)
     if (metadata.duration !== undefined) url.searchParams.set('duration', String(Math.round(metadata.duration)))
     url.searchParams.set('format', 'json')
-    url.searchParams.set('level', 'none')
+    url.searchParams.set('level', 'line')
     return url
   }
 
@@ -251,15 +251,12 @@ function parsePayload(value: unknown): LrcMuxPayload {
       artist: parseRequiredString(track.artist, 'track.artist'),
       collection: parseOptionalString(track.album, 'track.album'),
       durationSeconds: parseOptionalDuration(track.duration, 'track.duration'),
-      instrumental: parseOptionalBoolean(track.instrumental, 'track.instrumental') ?? false,
+      instrumental: parseOptionalBoolean(track.instrumental, 'track.instrumental') || meta.instrumental === true,
     },
     attribution: typeof source.name === 'string' && source.name.trim()
       ? {name: source.name.trim(), url: sourceUrl(source.url), via: 'LrcMux'}
       : {name: 'LrcMux', url: 'https://lrcmux.dev'},
-    lines: lines.map((line, index) => {
-      const parsed = parseRecord(line, `lines[${index}]`)
-      return { text: parseString(parsed.text, `lines[${index}].text`) }
-    }),
+    lines: normalizeLines(lines),
   }
 }
 
@@ -284,10 +281,18 @@ function encodeMetadata(metadata: LrcMuxTrackMetadata): string {
   ]))
 }
 
-function normalizeLines(lines: readonly { text: string }[]): string[] {
-  return lines
-    .map(({ text }) => text.replace(/^\uFEFF/, '').trim())
-    .filter(Boolean)
+function normalizeLines(lines: readonly unknown[]): LyricLine[] {
+  const result: LyricLine[] = []
+  lines.forEach((raw, index) => {
+    const { text, start, end } = parseRecord(raw, `lines[${index}]`)
+    const trimmed = parseString(text, `lines[${index}].text`)
+    if (!trimmed) return
+    const line: LyricLine = { id: String(result.length + 1), text: trimmed }
+    if (typeof start === 'number' && Number.isFinite(start) && start >= 0) line.timeMs = start
+    if (typeof end === 'number' && Number.isFinite(end) && end >= 0) line.endMs = end
+    result.push(line)
+  })
+  return result
 }
 
 function parseRecord(value: unknown, location: string): Record<string, unknown> {

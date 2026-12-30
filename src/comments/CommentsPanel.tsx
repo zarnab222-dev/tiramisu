@@ -55,11 +55,7 @@ export function CommentsPanel({
     >
       <header className="reader-comments__header">
         <div className="reader-comments__heading-copy">
-          <p className="reader-comments__eyebrow">
-            <span aria-hidden="true" />
-            annotations / {track.artist}
-          </p>
-          <p className="reader-comments__overline">notes on</p>
+          <p className="reader-comments__overline">notes on {track.artist}</p>
           <h1>{track.title}</h1>
         </div>
         {songUrl ? (
@@ -71,8 +67,7 @@ export function CommentsPanel({
             aria-label="Open this song on Genius"
           >
             <span>source</span>
-            <strong>Genius</strong>
-            <span className="reader-comments__source-arrow" aria-hidden="true">↗</span>
+            <strong>Genius ↗</strong>
           </a>
         ) : (
           <p className="reader-comments__source" aria-label="Annotations source: Genius">
@@ -86,9 +81,8 @@ export function CommentsPanel({
         <section className="reader-comments__state reader-comments__state--loading" role="status">
           <span className="reader-comments__state-mark" aria-hidden="true" />
           <div>
-            <p className="reader-comments__state-kicker">checking the margins</p>
             <h2>Gathering the public annotations…</h2>
-            <p>Matching this lyric sheet with its Genius annotations.</p>
+            <p>matching this lyric sheet with its Genius annotations.</p>
             <div className="reader-comments__loading-lines" aria-hidden="true">
               <span />
               <span />
@@ -102,9 +96,8 @@ export function CommentsPanel({
         <section className="reader-comments__state reader-comments__state--error" role="alert">
           <span className="reader-comments__state-mark" aria-hidden="true">!</span>
           <div>
-            <p className="reader-comments__state-kicker">connection missed</p>
             <h2>We couldn’t reach the annotations.</h2>
-            <p>The lyric sheet is safe. Retry the request or return to reading.</p>
+            <p>the lyric sheet is safe. retry the request or return to reading.</p>
             <div className="reader-comments__actions">
               <button type="button" onClick={onRetry}>Try again</button>
               <button type="button" onClick={onReturnToLyrics}>Back to lyrics</button>
@@ -117,9 +110,8 @@ export function CommentsPanel({
         <section className="reader-comments__state reader-comments__state--unavailable" role="alert">
           <span className="reader-comments__state-mark" aria-hidden="true">×</span>
           <div>
-            <p className="reader-comments__state-kicker">source unavailable</p>
             <h2>Genius annotations aren’t available here right now.</h2>
-            <p>Nothing about the lyric sheet changed. Keep reading here or open the matched song at the source.</p>
+            <p>nothing about the lyric sheet changed. keep reading here or open the matched song at the source.</p>
             <div className="reader-comments__actions">
               <button type="button" onClick={onReturnToLyrics}>Back to lyrics</button>
               {songUrl ? (
@@ -134,11 +126,10 @@ export function CommentsPanel({
 
       {status === 'ready' && !response?.commentsUnavailable && comments.length === 0 ? (
         <section className="reader-comments__state reader-comments__state--empty">
-          <span className="reader-comments__state-mark" aria-hidden="true" />
+          <span className="reader-comments__state-mark" aria-hidden="true">○</span>
           <div>
-            <p className="reader-comments__state-kicker">clear margins</p>
             <h2>No public annotations came back for this song.</h2>
-            <p>The absence is real—we won’t fill the page with invented annotations.</p>
+            <p>the absence is real; we won’t fill the page with invented annotations.</p>
             <div className="reader-comments__actions">
               <button type="button" onClick={onReturnToLyrics}>Back to lyrics</button>
               {songUrl ? (
@@ -155,7 +146,7 @@ export function CommentsPanel({
         <div className="reader-comments__collection">
           <div className="reader-comments__collection-heading">
             <h2>public annotations</h2>
-            <span>{commentCountLabel}</span>
+            <span className="tabular">{commentCountLabel}</span>
           </div>
           <ol className="reader-comments__list">
             {comments.map((comment) => (
@@ -165,7 +156,9 @@ export function CommentsPanel({
                   <footer>
                     <span>{comment.author}</span>
                     {typeof comment.score === 'number' ? (
-                      <span>{comment.score} {comment.score === 1 ? 'vote' : 'votes'}</span>
+                      <span className="tabular">
+                        {comment.score} {comment.score === 1 ? 'vote' : 'votes'}
+                      </span>
                     ) : null}
                   </footer>
                 </article>
@@ -175,14 +168,15 @@ export function CommentsPanel({
         </div>
       ) : null}
 
-      {isLoadingMore ? <p className="reader-comments__more-status" role="status">Adding more annotations…</p> : null}
+      {isLoadingMore ? (
+        <p className="reader-comments__more-status" role="status">Adding more annotations…</p>
+      ) : null}
 
       {response?.nextPage ? (
         <button className="reader-comments__more" type="button" onClick={onLoadMore} disabled={isLoading}>
           {isLoading ? 'Loading…' : 'Load more'}
         </button>
       ) : null}
-
     </section>
   )
 }

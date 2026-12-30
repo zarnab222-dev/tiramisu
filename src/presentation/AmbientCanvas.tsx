@@ -1,576 +1,1143 @@
 import { useEffect, useRef } from 'react'
-import type p5 from 'p5'
 
 export interface AmbientCanvasProps {
   className?: string
   variant?: 'search' | 'reader'
+  samplePulse?: () => number
 }
 
 interface Palette {
+  isDark: boolean
   ink: string
-  muted: string
+  inkSoft: string
   accent: string
-  secondary: string
-  surface: string
-  petals?: string[]
+  gold: string
+  petals: readonly [string, string, string, string]
+}
+
+interface Vec2 {
+  x: number
+  y: number
+}
+
+interface CubicBranch {
+  p0: Vec2
+  p1: Vec2
+  p2: Vec2
+  p3: Vec2
+  startWidth: number
+  endWidth: number
+}
+
+interface BlossomNode {
+  x: number
+  y: number
+  radius: number
+  rotation: number
+  layer: 'back' | 'front'
+  doublePetal: boolean
+  seed: number
+  stemOrigin: Vec2
+}
+
+interface BudNode {
+  x: number
+  y: number
+  angle: number
+  size: number
+  stemOrigin: Vec2
+  seed: number
 }
 
 interface FallingPetal {
   x: number
   y: number
-  velocityX: number
-  velocityY: number
+  vx: number
+  vy: number
   rotation: number
   rotationSpeed: number
+  tumble: number
+  tumbleSpeed: number
   size: number
+  depth: number
   age: number
+  lifetime: number
+  tone: number
+  swayPhase: number
+  swayFreq: number
   isStill?: boolean
-  tone?: number
 }
 
-const MAX_PETALS = 30
-const PETAL_LIFETIME_SECONDS = 32
-const EMISSION_INTERVAL_MS = 85
+const MAX_PETALS = 34
+const EMISSION_INTERVAL_MS = 95
+const EXCLUSION_SELECTORS =
+  '.cluster-nav, .wordmark, .theme-toggle, .search-form, .result-shelf__heading, .result-card, .lookup-message, .reader-tools, .lyric-reader__identity, .lyric-reader__lines, .reader-comments__header, .reader-comments__state, .reader-comments__item, .companion-dock'
 
-const DEFAULT_PALETTE: Palette = {
-  ink: '#373249',
-  muted: '#655D7B',
-  accent: '#7860A2',
-  secondary: '#ABBFAE',
-  surface: '#F6F4FA',
+const LIGHT_FALLBACK: Palette = {
+  isDark: false,
+  ink: '#21141a',
+  inkSoft: '#59414c',
+  accent: '#a62c5b',
+  gold: '#845718',
+  petals: ['#f5b8cd', '#e78dab', '#d66891', '#f2cfd9'],
+}
+
+const DARK_FALLBACK: Palette = {
+  isDark: true,
+  ink: '#faf0f3',
+  inkSoft: '#d5bbc6',
+  accent: '#f498b9',
+  gold: '#f2cd8c',
+  petals: ['#f5aac4', '#e37ba2', '#c95884', '#f2d2be'],
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
 }
 
 function readPalette(): Palette {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
+  const fallback = isDark ? DARK_FALLBACK : LIGHT_FALLBACK
   const styles = getComputedStyle(document.documentElement)
-  const read = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
+  const read = (name: string, fb: string) => styles.getPropertyValue(name).trim() || fb
   return {
-    ink: read('--ink', DEFAULT_PALETTE.ink),
-    muted: read('--ink-soft', DEFAULT_PALETTE.muted),
-    accent: read('--accent', DEFAULT_PALETTE.accent),
-    secondary: read('--secondary', DEFAULT_PALETTE.secondary),
-    surface: read('--surface-solid', DEFAULT_PALETTE.surface),
+    isDark,
+    ink: read('--ink', fallback.ink),
+    inkSoft: read('--ink-soft', fallback.inkSoft),
+    accent: read('--accent', fallback.accent),
+    gold: read('--gold', fallback.gold),
     petals: [
-      read('--petal-lilac', '#947BA9'), read('--petal-lilac', '#947BA9'),
-      read('--petal-rose', '#AE839C'), read('--petal-lilac', '#947BA9'),
-      read('--petal-rose', '#AE839C'), read('--petal-blue', '#789AAA'),
-      read('--petal-lilac', '#947BA9'), read('--petal-rose', '#AE839C'),
-      read('--petal-blue', '#789AAA'), read('--petal-peach', '#C09C96'),
+      read('--petal-1', fallback.petals[0]),
+      read('--petal-2', fallback.petals[1]),
+      read('--petal-3', fallback.petals[2]),
+      read('--petal-4', fallback.petals[3]),
     ],
   }
 }
 
-function clamp(value: number, minimum: number, maximum: number) {
-  return Math.min(maximum, Math.max(minimum, value))
+function cubicPoint(b: CubicBranch, t: number): Vec2 {
+  const mt = 1 - t
+  const mt2 = mt * mt
+  const t2 = t * t
+  return {
+    x: mt2 * mt * b.p0.x + 3 * mt2 * t * b.p1.x + 3 * mt * t2 * b.p2.x + t2 * t * b.p3.x,
+    y: mt2 * mt * b.p0.y + 3 * mt2 * t * b.p1.y + 3 * mt * t2 * b.p2.y + t2 * t * b.p3.y,
+  }
+}
+
+function cubicTangent(b: CubicBranch, t: number): Vec2 {
+  const mt = 1 - t
+  return {
+    x: 3 * mt * mt * (b.p1.x - b.p0.x) + 6 * mt * t * (b.p2.x - b.p1.x) + 3 * t * t * (b.p3.x - b.p2.x),
+    y: 3 * mt * mt * (b.p1.y - b.p0.y) + 6 * mt * t * (b.p2.y - b.p1.y) + 3 * t * t * (b.p3.y - b.p2.y),
+  }
+}
+
+function hexToRgba(color: string, alpha: number): string {
+  const trimmed = color.trim()
+  if (trimmed.startsWith('#')) {
+    const raw = trimmed.slice(1)
+    const hex = raw.length === 3
+      ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
+      : raw
+    if (hex.length === 6) {
+      const r = parseInt(hex.slice(0, 2), 16)
+      const g = parseInt(hex.slice(2, 4), 16)
+      const b = parseInt(hex.slice(4, 6), 16)
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1).toFixed(3)})`
+      }
+    }
+  }
+  return color
 }
 
 function createStillPetals(width: number, height: number): FallingPetal[] {
   return [
-    { x: width * 0.78, y: height * 0.44, velocityX: 0, velocityY: 0, rotation: -0.45, rotationSpeed: 0, size: 17, age: 0, isStill: true },
-    { x: width * 0.86, y: height * 0.55, velocityX: 0, velocityY: 0, rotation: 0.7, rotationSpeed: 0, size: 20, age: 0, isStill: true },
+    {
+      x: width * 0.84,
+      y: height * 0.36,
+      vx: 0,
+      vy: 0,
+      rotation: -0.52,
+      rotationSpeed: 0,
+      tumble: 0.45,
+      tumbleSpeed: 0,
+      size: 16,
+      depth: 1.0,
+      age: 0,
+      lifetime: 30,
+      tone: 0,
+      swayPhase: 0,
+      swayFreq: 1,
+      isStill: true,
+    },
+    {
+      x: width * 0.72,
+      y: height * 0.48,
+      vx: 0,
+      vy: 0,
+      rotation: 0.68,
+      rotationSpeed: 0,
+      tumble: 1.05,
+      tumbleSpeed: 0,
+      size: 12,
+      depth: 0.78,
+      age: 0,
+      lifetime: 30,
+      tone: 1,
+      swayPhase: 1.2,
+      swayFreq: 1,
+      isStill: true,
+    },
+    {
+      x: width * 0.90,
+      y: height * 0.56,
+      vx: 0,
+      vy: 0,
+      rotation: -1.15,
+      rotationSpeed: 0,
+      tumble: 0.25,
+      tumbleSpeed: 0,
+      size: 19,
+      depth: 1.1,
+      age: 0,
+      lifetime: 30,
+      tone: 3,
+      swayPhase: 2.3,
+      swayFreq: 1,
+      isStill: true,
+    },
   ]
 }
 
-/** A quiet p5 branch study. Its drawing is removed from every live text surface. */
-export function AmbientCanvas({ className, variant = 'reader' }: AmbientCanvasProps) {
+function buildCanopy(width: number, height: number, navBottom: number) {
+  const compact = width <= 720
+  const top = Math.max(0, navBottom * 0.45)
+  const scale = compact ? clamp(width / 520, 0.58, 0.88) : clamp(width / 1280, 0.82, 1.18)
+
+  // Main sweeping sumi-e sakura branch entering gracefully from the upper-right edge.
+  const main: CubicBranch = {
+    p0: { x: width + 24, y: top + (compact ? 18 : 26) },
+    p1: { x: width * (compact ? 0.86 : 0.88), y: top + (compact ? 96 : 138) },
+    p2: { x: width * (compact ? 0.68 : 0.73), y: top + (compact ? 82 : 112) },
+    p3: { x: width * (compact ? 0.48 : 0.58), y: top + (compact ? 185 : 228) },
+    startWidth: compact ? 8.5 : 13.5,
+    endWidth: compact ? 1.5 : 2.1,
+  }
+
+  const branchAStart = cubicPoint(main, 0.28)
+  const twigUpper: CubicBranch = {
+    p0: branchAStart,
+    p1: { x: branchAStart.x - 42 * scale, y: branchAStart.y - 38 * scale },
+    p2: { x: branchAStart.x - 98 * scale, y: branchAStart.y - 54 * scale },
+    p3: { x: branchAStart.x - 165 * scale, y: branchAStart.y - 36 * scale },
+    startWidth: compact ? 3.8 : 5.4,
+    endWidth: 1.0,
+  }
+
+  const branchBStart = cubicPoint(main, 0.50)
+  const twigLower: CubicBranch = {
+    p0: branchBStart,
+    p1: { x: branchBStart.x - 28 * scale, y: branchBStart.y + 42 * scale },
+    p2: { x: branchBStart.x - 18 * scale, y: branchBStart.y + 92 * scale },
+    p3: { x: branchBStart.x - 74 * scale, y: branchBStart.y + 132 * scale },
+    startWidth: compact ? 3.0 : 4.2,
+    endWidth: 0.9,
+  }
+
+  const branchCStart = cubicPoint(main, 0.74)
+  const twigTip: CubicBranch = {
+    p0: branchCStart,
+    p1: { x: branchCStart.x - 36 * scale, y: branchCStart.y - 24 * scale },
+    p2: { x: branchCStart.x - 78 * scale, y: branchCStart.y - 12 * scale },
+    p3: { x: branchCStart.x - 110 * scale, y: branchCStart.y + 22 * scale },
+    startWidth: compact ? 2.1 : 2.8,
+    endWidth: 0.8,
+  }
+
+  const mainPt = (t: number) => cubicPoint(main, t)
+  const upperPt = (t: number) => cubicPoint(twigUpper, t)
+  const lowerPt = (t: number) => cubicPoint(twigLower, t)
+  const tipPt = (t: number) => cubicPoint(twigTip, t)
+
+  const baseR = compact ? 34 * scale : 52 * scale
+  const blossoms: BlossomNode[] = [
+    // Background cupped blossoms for soft botanical depth
+    {
+      x: mainPt(0.18).x - 24 * scale,
+      y: mainPt(0.18).y + 28 * scale,
+      radius: baseR * 0.72,
+      rotation: 0.5,
+      layer: 'back',
+      doublePetal: false,
+      seed: 1,
+      stemOrigin: mainPt(0.18),
+    },
+    {
+      x: upperPt(0.62).x - 18 * scale,
+      y: upperPt(0.62).y - 16 * scale,
+      radius: baseR * 0.68,
+      rotation: -0.7,
+      layer: 'back',
+      doublePetal: false,
+      seed: 2,
+      stemOrigin: upperPt(0.62),
+    },
+    {
+      x: lowerPt(0.55).x + 28 * scale,
+      y: lowerPt(0.55).y + 18 * scale,
+      radius: baseR * 0.78,
+      rotation: 1.1,
+      layer: 'back',
+      doublePetal: false,
+      seed: 3,
+      stemOrigin: lowerPt(0.55),
+    },
+    // Foreground hero sakura & camellia blossoms
+    {
+      x: mainPt(0.36).x + 12 * scale,
+      y: mainPt(0.36).y + 22 * scale,
+      radius: baseR * 1.16,
+      rotation: 0.22,
+      layer: 'front',
+      doublePetal: true,
+      seed: 4,
+      stemOrigin: mainPt(0.36),
+    },
+    {
+      x: mainPt(0.64).x - 8 * scale,
+      y: mainPt(0.64).y - 26 * scale,
+      radius: baseR * 0.94,
+      rotation: -0.38,
+      layer: 'front',
+      doublePetal: false,
+      seed: 5,
+      stemOrigin: mainPt(0.64),
+    },
+    {
+      x: upperPt(0.86).x - 12 * scale,
+      y: upperPt(0.86).y + 14 * scale,
+      radius: baseR * 0.84,
+      rotation: 0.88,
+      layer: 'front',
+      doublePetal: false,
+      seed: 6,
+      stemOrigin: upperPt(0.86),
+    },
+    {
+      x: lowerPt(0.82).x - 10 * scale,
+      y: lowerPt(0.82).y + 16 * scale,
+      radius: baseR * 0.88,
+      rotation: -0.95,
+      layer: 'front',
+      doublePetal: true,
+      seed: 7,
+      stemOrigin: lowerPt(0.82),
+    },
+    {
+      x: mainPt(0.95).x - 6 * scale,
+      y: mainPt(0.95).y + 10 * scale,
+      radius: baseR * 0.66,
+      rotation: 0.34,
+      layer: 'front',
+      doublePetal: false,
+      seed: 8,
+      stemOrigin: mainPt(0.95),
+    },
+  ]
+
+  // Keep buds strictly inside the upper-right negative space
+  const buds: BudNode[] = [
+    {
+      x: upperPt(1).x - 16 * scale,
+      y: upperPt(1).y - 4 * scale,
+      angle: -2.4,
+      size: 11 * scale,
+      stemOrigin: upperPt(1),
+      seed: 1,
+    },
+    {
+      x: tipPt(0.92).x - 10 * scale,
+      y: tipPt(0.92).y + 14 * scale,
+      angle: 2.2,
+      size: 10 * scale,
+      stemOrigin: tipPt(0.92),
+      seed: 2,
+    },
+    {
+      x: mainPt(0.84).x + 14 * scale,
+      y: mainPt(0.84).y - 22 * scale,
+      angle: -0.9,
+      size: 9.5 * scale,
+      stemOrigin: mainPt(0.84),
+      seed: 3,
+    },
+    {
+      x: lowerPt(0.98).x - 16 * scale,
+      y: lowerPt(0.98).y + 10 * scale,
+      angle: 2.6,
+      size: 9 * scale,
+      stemOrigin: lowerPt(0.98),
+      seed: 4,
+    },
+  ]
+
+  // Avoid pushing blossoms past viewport bottom on very short viewports
+  const maxAllowedY = Math.max(220, height * 0.72)
+  const clampPoint = (p: Vec2) => {
+    if (p.y > maxAllowedY) p.y = maxAllowedY
+  }
+  blossoms.forEach(clampPoint)
+  buds.forEach(clampPoint)
+
+  return {
+    branches: [main, twigUpper, twigLower, twigTip],
+    blossoms,
+    buds,
+    scale,
+  }
+}
+
+function drawTaperedBranch(
+  ctx: CanvasRenderingContext2D,
+  branch: CubicBranch,
+  palette: Palette,
+): void {
+  const steps = 26
+  const leftSide: Vec2[] = []
+  const rightSide: Vec2[] = []
+
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    const pt = cubicPoint(branch, t)
+    const tan = cubicTangent(branch, t)
+    const len = Math.max(0.001, Math.hypot(tan.x, tan.y))
+    const nx = -tan.y / len
+    const ny = tan.x / len
+    // Subtle organic bark swell (sumi-e knot rhythm)
+    const swell = 1 + 0.14 * Math.sin(t * Math.PI * 5.2) + 0.06 * Math.sin(t * Math.PI * 11)
+    const halfW = (branch.startWidth * (1 - t) + branch.endWidth * t) * 0.5 * swell
+    leftSide.push({ x: pt.x + nx * halfW, y: pt.y + ny * halfW })
+    rightSide.push({ x: pt.x - nx * halfW, y: pt.y - ny * halfW })
+  }
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.moveTo(leftSide[0].x, leftSide[0].y)
+  for (let i = 1; i < leftSide.length; i += 1) {
+    ctx.lineTo(leftSide[i].x, leftSide[i].y)
+  }
+  for (let i = rightSide.length - 1; i >= 0; i -= 1) {
+    ctx.lineTo(rightSide[i].x, rightSide[i].y)
+  }
+  ctx.closePath()
+
+  ctx.fillStyle = palette.isDark
+    ? hexToRgba(palette.inkSoft, 0.34)
+    : hexToRgba(palette.ink, 0.42)
+  ctx.fill()
+
+  // Delicate sakura bark lenticel dashes
+  ctx.strokeStyle = palette.isDark
+    ? hexToRgba(palette.gold, 0.16)
+    : hexToRgba(palette.inkSoft, 0.24)
+  ctx.lineWidth = 0.7
+  ctx.lineCap = 'round'
+  for (let i = 3; i < steps - 2; i += 5) {
+    const t = i / steps
+    const pt = cubicPoint(branch, t)
+    const tan = cubicTangent(branch, t)
+    const len = Math.max(0.001, Math.hypot(tan.x, tan.y))
+    const nx = -tan.y / len
+    const ny = tan.x / len
+    const w = (branch.startWidth * (1 - t) + branch.endWidth * t) * 0.36
+    ctx.beginPath()
+    ctx.moveTo(pt.x - nx * w * 0.5, pt.y - ny * w * 0.5)
+    ctx.lineTo(pt.x + nx * w * 0.5, pt.y + ny * w * 0.5)
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function drawNotchedPetalPath(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.beginPath()
+  ctx.moveTo(0, 0)
+  ctx.bezierCurveTo(-r * 0.36, -r * 0.28, -r * 0.48, -r * 0.78, -r * 0.14, -r * 0.99)
+  ctx.quadraticCurveTo(-r * 0.04, -r * 0.93, 0, -r * 0.87)
+  ctx.quadraticCurveTo(r * 0.04, -r * 0.93, r * 0.14, -r * 0.99)
+  ctx.bezierCurveTo(r * 0.48, -r * 0.78, r * 0.36, -r * 0.28, 0, 0)
+  ctx.closePath()
+}
+
+function drawBlossom(
+  ctx: CanvasRenderingContext2D,
+  node: BlossomNode,
+  palette: Palette,
+  opacity: number,
+  pulse: number,
+  sway: number,
+): void {
+  if (opacity <= 0.01) return
+  const r = node.radius * (1 + pulse * 0.045)
+  const petalTone = palette.petals[node.seed % palette.petals.length]
+  const outerTone = palette.petals[(node.seed + 3) % palette.petals.length]
+  const baseAlpha = node.layer === 'back'
+    ? (palette.isDark ? 0.24 : 0.28)
+    : (palette.isDark ? 0.42 : 0.52)
+
+  ctx.save()
+  ctx.globalAlpha = clamp(opacity, 0, 1)
+
+  // Slender curved pedicel stem
+  ctx.strokeStyle = palette.isDark
+    ? hexToRgba(palette.inkSoft, 0.32)
+    : hexToRgba(palette.inkSoft, 0.4)
+  ctx.lineWidth = 0.85
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  ctx.moveTo(node.stemOrigin.x, node.stemOrigin.y)
+  ctx.quadraticCurveTo(
+    (node.stemOrigin.x + node.x) * 0.5 + 4,
+    (node.stemOrigin.y + node.y) * 0.5 - 3,
+    node.x,
+    node.y,
+  )
+  ctx.stroke()
+
+  ctx.translate(node.x, node.y)
+  ctx.rotate(node.rotation + sway * 0.035)
+
+  // Soft outer blush halo on active pulse or hero blooms
+  if (node.layer === 'front') {
+    const haloGrad = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r * 1.12)
+    haloGrad.addColorStop(0, hexToRgba(palette.accent, (palette.isDark ? 0.16 : 0.11) + pulse * 0.08))
+    haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    ctx.fillStyle = haloGrad
+    ctx.beginPath()
+    ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  // Primary 5-petal ring with radial watercolor wash and fine hairline ribs
+  const drawRing = (ringRadius: number, offsetAngle: number, ringAlpha: number) => {
+    for (let i = 0; i < 5; i += 1) {
+      ctx.save()
+      const angle = (Math.PI * 2 * i) / 5 + offsetAngle + Math.sin(node.seed * 1.7 + i * 2.1) * 0.055
+      ctx.rotate(angle)
+      ctx.scale(1, 0.92 + 0.08 * Math.cos(node.seed + i * 1.9))
+
+      const grad = ctx.createRadialGradient(0, -ringRadius * 0.12, ringRadius * 0.04, 0, -ringRadius * 0.55, ringRadius * 0.95)
+      grad.addColorStop(0, hexToRgba(palette.accent, ringAlpha * (palette.isDark ? 0.72 : 0.56)))
+      grad.addColorStop(0.38, hexToRgba(petalTone, ringAlpha * 0.9))
+      grad.addColorStop(0.86, hexToRgba(outerTone, ringAlpha * 0.42))
+      grad.addColorStop(1, hexToRgba(outerTone, ringAlpha * 0.18))
+
+      drawNotchedPetalPath(ctx, ringRadius)
+      ctx.fillStyle = grad
+      ctx.fill()
+
+      ctx.strokeStyle = hexToRgba(palette.accent, ringAlpha * (palette.isDark ? 0.34 : 0.28))
+      ctx.lineWidth = 0.55
+      ctx.stroke()
+
+      // Delicate central & lateral petal veins
+      ctx.strokeStyle = hexToRgba(palette.accent, ringAlpha * 0.22)
+      ctx.lineWidth = 0.45
+      ctx.beginPath()
+      ctx.moveTo(0, -ringRadius * 0.08)
+      ctx.quadraticCurveTo(-ringRadius * 0.02, -ringRadius * 0.46, 0, -ringRadius * 0.74)
+      ctx.moveTo(0, -ringRadius * 0.12)
+      ctx.quadraticCurveTo(-ringRadius * 0.15, -ringRadius * 0.42, -ringRadius * 0.18, -ringRadius * 0.66)
+      ctx.moveTo(0, -ringRadius * 0.12)
+      ctx.quadraticCurveTo(ringRadius * 0.15, -ringRadius * 0.42, ringRadius * 0.18, -ringRadius * 0.66)
+      ctx.stroke()
+
+      ctx.restore()
+    }
+  }
+
+  drawRing(r, 0, baseAlpha)
+  if (node.doublePetal) {
+    drawRing(r * 0.66, Math.PI / 5 + 0.08, baseAlpha * 0.88)
+  }
+
+  // Warm golden stamen filaments & tiny pollen anther dots
+  const stamenCount = node.layer === 'front' ? 9 : 5
+  for (let i = 0; i < stamenCount; i += 1) {
+    const angle = (Math.PI * 2 * i) / stamenCount + node.seed * 0.45
+    const length = r * (0.24 + 0.12 * ((i % 3) / 2))
+    const ctrlAngle = angle + (i % 2 === 0 ? 0.14 : -0.14)
+    const ex = Math.cos(angle) * length
+    const ey = Math.sin(angle) * length
+
+    ctx.strokeStyle = hexToRgba(palette.gold, palette.isDark ? 0.65 : 0.48)
+    ctx.lineWidth = 0.6
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.quadraticCurveTo(
+      Math.cos(ctrlAngle) * length * 0.56,
+      Math.sin(ctrlAngle) * length * 0.56,
+      ex,
+      ey,
+    )
+    ctx.stroke()
+
+    ctx.fillStyle = hexToRgba(palette.gold, palette.isDark ? 0.86 : 0.68)
+    ctx.beginPath()
+    ctx.arc(ex, ey, Math.max(1.0, r * 0.028), 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  // Soft blush pistil core
+  ctx.fillStyle = hexToRgba(palette.accent, palette.isDark ? 0.48 : 0.36)
+  ctx.beginPath()
+  ctx.arc(0, 0, r * 0.085, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.restore()
+}
+
+function drawBud(
+  ctx: CanvasRenderingContext2D,
+  bud: BudNode,
+  palette: Palette,
+  opacity: number,
+  sway: number,
+): void {
+  if (opacity <= 0.01) return
+  ctx.save()
+  ctx.globalAlpha = clamp(opacity, 0, 1)
+
+  ctx.strokeStyle = hexToRgba(palette.inkSoft, palette.isDark ? 0.36 : 0.44)
+  ctx.lineWidth = 0.8
+  ctx.beginPath()
+  ctx.moveTo(bud.stemOrigin.x, bud.stemOrigin.y)
+  ctx.lineTo(bud.x, bud.y)
+  ctx.stroke()
+
+  ctx.translate(bud.x, bud.y)
+  ctx.rotate(bud.angle + sway * 0.04)
+
+  const s = bud.size
+  // Unopened blush rosebud teardrop
+  const budGrad = ctx.createRadialGradient(0, -s * 0.25, s * 0.1, 0, -s * 0.6, s)
+  budGrad.addColorStop(0, hexToRgba(palette.accent, palette.isDark ? 0.68 : 0.56))
+  budGrad.addColorStop(1, hexToRgba(palette.petals[bud.seed % palette.petals.length], 0.42))
+  ctx.fillStyle = budGrad
+  ctx.beginPath()
+  ctx.moveTo(0, 0)
+  ctx.bezierCurveTo(-s * 0.58, -s * 0.34, -s * 0.46, -s * 1.15, 0, -s * 1.38)
+  ctx.bezierCurveTo(s * 0.46, -s * 1.15, s * 0.58, -s * 0.34, 0, 0)
+  ctx.closePath()
+  ctx.fill()
+
+  // Delicate dark calyx cup
+  ctx.fillStyle = hexToRgba(palette.inkSoft, palette.isDark ? 0.48 : 0.58)
+  ctx.beginPath()
+  ctx.moveTo(-s * 0.34, -s * 0.08)
+  ctx.quadraticCurveTo(0, s * 0.26, s * 0.34, -s * 0.08)
+  ctx.quadraticCurveTo(0, -s * 0.24, -s * 0.34, -s * 0.08)
+  ctx.closePath()
+  ctx.fill()
+
+  ctx.restore()
+}
+
+function drawFallingPetal(
+  ctx: CanvasRenderingContext2D,
+  petal: FallingPetal,
+  palette: Palette,
+  opacity: number,
+): void {
+  if (opacity <= 0.01) return
+  const cosTumble = Math.cos(petal.tumble)
+  const foreshorten = 0.22 + 0.78 * Math.abs(cosTumble)
+  const backFace = cosTumble < 0
+  const baseTone = palette.petals[petal.tone % palette.petals.length]
+  const tipTone = palette.petals[(petal.tone + 3) % palette.petals.length]
+  const r = petal.size * (0.72 + 0.28 * petal.depth)
+
+  ctx.save()
+  ctx.translate(petal.x, petal.y)
+  ctx.rotate(petal.rotation)
+  ctx.scale(1, foreshorten)
+  ctx.globalAlpha = clamp(opacity, 0, 1) * (backFace ? 0.72 : 0.9) * (0.65 + 0.35 * petal.depth)
+
+  const grad = ctx.createRadialGradient(0, -r * 0.14, r * 0.05, 0, -r * 0.45, r * 0.92)
+  grad.addColorStop(0, hexToRgba(palette.accent, backFace ? 0.36 : 0.5))
+  grad.addColorStop(0.55, hexToRgba(baseTone, backFace ? 0.62 : 0.85))
+  grad.addColorStop(1, hexToRgba(tipTone, backFace ? 0.38 : 0.62))
+
+  ctx.beginPath()
+  ctx.moveTo(0, r * 0.36)
+  ctx.bezierCurveTo(-r * 0.42, r * 0.12, -r * 0.52, -r * 0.42, -r * 0.13, -r * 0.62)
+  ctx.quadraticCurveTo(-r * 0.03, -r * 0.56, 0, -r * 0.50)
+  ctx.quadraticCurveTo(r * 0.03, -r * 0.56, r * 0.13, -r * 0.62)
+  ctx.bezierCurveTo(r * 0.52, -r * 0.42, r * 0.42, r * 0.12, 0, r * 0.36)
+  ctx.closePath()
+  ctx.fillStyle = grad
+  ctx.fill()
+
+  ctx.strokeStyle = hexToRgba(palette.accent, palette.isDark ? 0.26 : 0.24)
+  ctx.lineWidth = 0.5
+  ctx.stroke()
+
+  // Fine central petal vein
+  ctx.strokeStyle = hexToRgba(palette.accent, 0.2)
+  ctx.lineWidth = 0.4
+  ctx.beginPath()
+  ctx.moveTo(0, r * 0.26)
+  ctx.quadraticCurveTo(r * 0.03, -r * 0.1, 0, -r * 0.4)
+  ctx.stroke()
+
+  ctx.restore()
+}
+
+function getTextExclusions(): DOMRect[] {
+  const surfaces = document.querySelectorAll<HTMLElement>(EXCLUSION_SELECTORS)
+  const exclusions: DOMRect[] = []
+  surfaces.forEach((surface) => {
+    if (surface.closest('[hidden]')) return
+    const bounds = surface.getBoundingClientRect()
+    if (bounds.width === 0 || bounds.height === 0) return
+    const padding = surface.matches('.lyric-reader__lines') ? 22 : 12
+    exclusions.push(
+      new DOMRect(
+        bounds.left - padding,
+        bounds.top - padding,
+        bounds.width + padding * 2,
+        bounds.height + padding * 2,
+      ),
+    )
+  })
+  return exclusions
+}
+
+function fadeAtTextEdges(x: number, y: number, exclusions: DOMRect[], radius = 0): number {
+  let opacity = 1
+  for (let i = 0; i < exclusions.length; i += 1) {
+    const bounds = exclusions[i]
+    const outsideX = Math.max(bounds.left - x, 0, x - bounds.right)
+    const outsideY = Math.max(bounds.top - y, 0, y - bounds.bottom)
+    const distance = Math.max(0, Math.hypot(outsideX, outsideY) - radius)
+    if (distance === 0) return 0
+    if (distance < 32) opacity = Math.min(opacity, distance / 32)
+  }
+  return opacity
+}
+
+/** Refined native Canvas 2D sumi-e botanical sakura atmosphere. */
+export function AmbientCanvas({ className, variant = 'reader', samplePulse }: AmbientCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const samplePulseRef = useRef(samplePulse)
 
   useEffect(() => {
-    const host = hostRef.current
-    if (!host) return undefined
+    samplePulseRef.current = samplePulse
+  }, [samplePulse])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return undefined
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return undefined
 
     let disposed = false
-    let sketch: p5 | undefined
-    let cleanupSketchEvents = () => {}
-    let lastBreeze = performance.now()
-    let pointerBreeze = 0
-    let pointerX = window.innerWidth * 0.5
-    let pointerY = window.innerHeight * 0.5
-    let pointerIsActive = false
+    let rafId: number | null = null
+    let width = window.innerWidth
+    let height = window.innerHeight
+    let palette = readPalette()
+    let paletteDirty = true
+    let geometryDirty = true
+    let textExclusions: DOMRect[] = []
+    let navigationBottom = 72
+    let canopy = buildCanopy(width, height, navigationBottom)
+
     let fallingPetals: FallingPetal[] = []
-    let blossomAnchors: { x: number; y: number }[] = []
-    let fallingLeaves: FallingPetal[] = []
-    let nextLeafAt = performance.now() + 2200
-    let lastEmission = 0
-    let pointerPhase = 0
+    let lastFrameTime = performance.now()
+    let nextPetalAt = performance.now() + 700
+    let smoothedPulse = 0
+    let swayClock = 0
+
+    let pointerX = width * 0.5
+    let pointerY = height * 0.5
+    let pointerIsActive = false
     let pointerKind = 'mouse'
     let lastPointerMove = 0
-    let geometryDirty = true
-    let paletteDirty = true
-    let lastPetalFrame = performance.now()
-    let nextPetalAt = performance.now() + 900
-    let petalTimer: number | null = null
+    let lastEmission = 0
+    let pointerPhase = 0
+
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
-    const schedulePetals = () => {
-      if (petalTimer !== null || reducedMotion.matches || document.hidden || disposed) return
-      const delay = Math.max(100, Math.min(nextPetalAt, nextLeafAt) - performance.now())
-      petalTimer = window.setTimeout(() => {
-        petalTimer = null
-        if (!disposed && !document.hidden && !reducedMotion.matches) sketch?.redraw()
-      }, delay)
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+      width = window.innerWidth
+      height = window.innerHeight
+      canvas.width = Math.max(1, Math.round(width * dpr))
+      canvas.height = Math.max(1, Math.round(height * dpr))
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      geometryDirty = true
     }
 
-    void import('p5').then(({ default: P5 }) => {
-      if (disposed) return
+    const spawnCanopyPetal = (now: number) => {
+      if (canopy.blossoms.length === 0) return
+      const targetMax = width <= 720 ? 10 : 18
+      if (fallingPetals.length >= targetMax) return
+      const source = canopy.blossoms[Math.floor(Math.random() * canopy.blossoms.length)]
+      const depth = 0.62 + Math.random() * 0.56
+      fallingPetals.push({
+        x: source.x + (Math.random() - 0.5) * 26,
+        y: source.y + (Math.random() - 0.5) * 18,
+        vx: -14 - Math.random() * 18 * depth,
+        vy: 14 + Math.random() * 20 * depth,
+        rotation: Math.random() * Math.PI * 2,
+        rotationSpeed: (Math.random() - 0.5) * 0.9,
+        tumble: Math.random() * Math.PI * 2,
+        tumbleSpeed: 0.9 + Math.random() * 1.35,
+        size: clamp(Math.min(width, height) * 0.022, 10, 18),
+        depth,
+        age: 0,
+        lifetime: 22 + Math.random() * 10,
+        tone: Math.floor(Math.random() * 4),
+        swayPhase: Math.random() * Math.PI * 2,
+        swayFreq: 0.8 + Math.random() * 1.1,
+      })
+      nextPetalAt = now + (width <= 720 ? 2200 : 1450) + Math.random() * 900
+    }
 
-      sketch = new P5((p) => {
-        let palette = readPalette()
-        let width = window.innerWidth
-        let height = window.innerHeight
-        let textExclusions: DOMRect[] = []
-        let navigationBottom = 80
-
-        p.setup = () => {
-          p.pixelDensity(Math.min(window.devicePixelRatio || 1, 1.5))
-          p.createCanvas(width, height)
-          p.frameRate(60)
-          p.noLoop()
-          if (p.canvas) p.canvas.setAttribute('aria-hidden', 'true')
-          if (reducedMotion.matches) fallingPetals = createStillPetals(width, height)
-          p.redraw()
+    const emitPointerPetals = () => {
+      const now = performance.now()
+      if (!pointerIsActive || now - lastEmission < EMISSION_INTERVAL_MS) return
+      lastEmission = now
+      for (let i = 0; i < 2; i += 1) {
+        if (fallingPetals.length >= MAX_PETALS) {
+          const farIndex = fallingPetals.findIndex(
+            (petal) => Math.hypot(petal.x - pointerX, petal.y - pointerY) > 260,
+          )
+          if (farIndex < 0) break
+          fallingPetals.splice(farIndex, 1)
         }
+        pointerPhase += 2.39996
+        const depth = 0.72 + Math.random() * 0.45
+        fallingPetals.push({
+          x: pointerX + Math.cos(pointerPhase) * 48,
+          y: pointerY + Math.sin(pointerPhase) * 48,
+          vx: Math.cos(pointerPhase) * 14,
+          vy: Math.sin(pointerPhase) * 12,
+          rotation: pointerPhase,
+          rotationSpeed: (Math.random() - 0.5) * 1.2,
+          tumble: pointerPhase * 0.5,
+          tumbleSpeed: 1.1 + Math.random() * 1.1,
+          size: 10 + i * 3,
+          depth,
+          age: 0,
+          lifetime: 18,
+          tone: Math.floor(Math.abs(pointerPhase)) % 4,
+          swayPhase: pointerPhase,
+          swayFreq: 1.1,
+        })
+      }
+    }
 
-        p.draw = () => {
-          const now = performance.now()
-          paint(now)
-          const branchIsMoving = !reducedMotion.matches && now - lastBreeze <= 1600
-          const petalsAreMoving = !reducedMotion.matches && (fallingPetals.length > 0 || fallingLeaves.length > 0)
-          if (document.hidden || reducedMotion.matches || (!branchIsMoving && !petalsAreMoving)) {
-            p.noLoop()
-            schedulePetals()
-            return
-          }
-          p.loop()
-        }
+    const paint = (now: number) => {
+      if (paletteDirty) {
+        palette = readPalette()
+        paletteDirty = false
+      }
+      if (geometryDirty) {
+        textExclusions = getTextExclusions()
+        navigationBottom = Math.max(
+          64,
+          document.querySelector('.cluster-nav')?.getBoundingClientRect().bottom ?? 64,
+        )
+        canopy = buildCanopy(width, height, navigationBottom)
+        geometryDirty = false
+      }
 
-        p.windowResized = () => {
-          width = window.innerWidth
-          height = window.innerHeight
-          geometryDirty = true
-          p.resizeCanvas(width, height)
-          p.redraw()
-        }
+      const dt = clamp((now - lastFrameTime) / 1000, 0, 0.05)
+      lastFrameTime = now
 
-        function paint(now: number) {
-          if (!p.canvas) return
-          const activeTime = now - lastBreeze
-          const settle = reducedMotion.matches || document.hidden || activeTime > 1600
-            ? 0
-            : Math.exp(-activeTime / 650)
-          const breeze = settle * (Math.sin(activeTime * 0.007) * 1.5 + pointerBreeze * 3.2)
-          if (paletteDirty) {
-            palette = readPalette()
-            paletteDirty = false
-          }
-          if (geometryDirty) {
-            textExclusions = getTextExclusions()
-            navigationBottom = Math.max(80, document.querySelector('.cluster-nav')?.getBoundingClientRect().bottom ?? 80)
-            geometryDirty = false
-          }
+      const rawPulse = reducedMotion.matches
+        ? 0
+        : clamp(samplePulseRef.current?.() ?? 0, 0, 1)
+      const pulseAlpha = 1 - Math.exp(-dt * (rawPulse > smoothedPulse ? 8.5 : 3.2))
+      smoothedPulse += (rawPulse - smoothedPulse) * pulseAlpha
 
-          p.clear()
-          const context = p.drawingContext
-          context.save()
-          drawBranch(breeze)
-          drawAutumnFrame(textExclusions)
-          drawFallingLeaves(now, textExclusions)
-          drawFallingPetals(now, textExclusions)
-          context.restore()
-        }
+      if (!reducedMotion.matches && !document.hidden) {
+        swayClock += dt * (1 + smoothedPulse * 0.85)
+        if (now >= nextPetalAt) spawnCanopyPetal(now)
+      }
 
-        function drawBranch(breeze: number) {
-          const top = navigationBottom
-          const bounds = new DOMRect(0, top, width, Math.max(360, height - top))
-          const context = p.drawingContext as CanvasRenderingContext2D
-          const compact = width <= 700
-          const anchors = [
-            [.19,.72,.7], [.37,.49,.94], [.55,.73,.83],
-            [.62,.29,1.13], [.83,.49,1], [.91,.12,.66],
-          ]
-          const baseRadius = compact ? Math.min(85, width * .21) : Math.min(185, width * .16)
-          blossomAnchors = anchors.map(([x, y]) => ({ x: bounds.left + bounds.width * x, y: bounds.top + bounds.height * y }))
-          context.save()
-          context.strokeStyle = palette.muted
-          context.globalAlpha = 0.52
-          context.lineWidth = compact ? 1.2 : 1.8
-          context.lineCap = 'round'
-          context.beginPath()
-          context.moveTo(width * .04, bounds.top + bounds.height * .85)
-          context.bezierCurveTo(width * .34, bounds.top + bounds.height * .31,
-            width * .73, bounds.top + bounds.height * .66, width + 35, bounds.top + bounds.height * .14)
-          context.stroke()
-          blossomAnchors.forEach((anchor, index) => {
-            context.beginPath()
-            context.moveTo(anchor.x + baseRadius * 0.4, anchor.y + baseRadius * 0.48)
-            context.quadraticCurveTo(anchor.x + 12, anchor.y + 5, anchor.x, anchor.y)
-            context.stroke()
-            drawBlossom(anchor.x, anchor.y, baseRadius * anchors[index][2], breeze * 0.5, index)
-          })
-          context.restore()
-        }
+      const breezeSway = reducedMotion.matches
+        ? 0
+        : Math.sin(swayClock * 0.72) * 0.85 +
+          Math.sin(swayClock * 1.85) * 0.25 +
+          smoothedPulse * 0.9
 
-        function drawLeaf(x: number, y: number, size: number, rotation: number, opacity: number) {
-          const context = p.drawingContext as CanvasRenderingContext2D
-          context.save()
-          context.translate(x, y)
-          context.rotate(rotation)
-          context.globalAlpha = opacity
-          context.fillStyle = '#A68076'
-          context.strokeStyle = '#807B71'
-          context.lineWidth = 0.65
-          context.beginPath()
-          // An original lobed silhouette, separate from the round blossom petals.
-          const points = [[0,-1],[.23,-.42],[.64,-.65],[.52,-.1],[.93,.02],[.45,.37],[.53,.7],[.08,.5],[-.3,.77],[-.32,.37],[-.82,.13],[-.43,-.1],[-.56,-.6],[-.14,-.4]]
-          points.forEach(([px, py], index) => {
-            if (index === 0) context.moveTo(px * size, py * size)
-            else context.lineTo(px * size, py * size)
-          })
-          context.closePath()
-          context.fill()
-          context.beginPath()
-          context.moveTo(0, -size * .72)
-          context.lineTo(0, size * .83)
-          context.moveTo(0, size * .22)
-          context.lineTo(-size * .42, -size * .1)
-          context.moveTo(0, 0)
-          context.lineTo(size * .38, -size * .22)
-          context.stroke()
-          context.restore()
-        }
+      ctx.clearRect(0, 0, width, height)
 
-        function drawAutumnFrame(exclusions: DOMRect[]) {
-          const context = p.drawingContext as CanvasRenderingContext2D
-          const edge = width < 701 ? 9 : 26
-          context.save()
-          context.globalAlpha = .16
-          context.strokeStyle = '#A68076'
-          context.lineWidth = .8
-          context.beginPath()
-          context.moveTo(-12, height * .66)
-          context.bezierCurveTo(edge * 2, height * .75, edge, height * .88, edge * 3, height + 15)
-          context.stroke()
-          context.restore()
-          for (let index = 0; index < 3; index += 1) {
-            const x = edge + index * edge * .3
-            const y = height * (.74 + index * .09)
-            drawLeaf(x, y, width < 701 ? 10 : 18, -.6 + index * .7, .2 * fadeAtTextEdges(x, y, exclusions, 20))
-          }
-        }
+      // Upper-right botanical canopy (subtle sway anchored around upper-right origin)
+      ctx.save()
+      ctx.translate(width, navigationBottom * 0.45)
+      ctx.rotate(breezeSway * 0.0085)
+      ctx.translate(-width, -navigationBottom * 0.45)
 
-        function drawFallingLeaves(now: number, exclusions: DOMRect[]) {
-          if (reducedMotion.matches || document.hidden) return
-          if (now >= nextLeafAt) {
-            if (fallingLeaves.length < (width <= 700 ? 1 : 2)) {
-              fallingLeaves.push({ x: width - (width <= 700 ? 12 : 38), y: height * .36, velocityX: 0, velocityY: 17,
-                rotation: .4, rotationSpeed: .12, size: width <= 700 ? 11 : 16, age: 0 })
-            }
-            nextLeafAt = now + 10500
-          }
-          const elapsed = clamp((now - lastPetalFrame) / 1000, 0, .05)
-          fallingLeaves = fallingLeaves.filter(leaf => leaf.age < 18 && leaf.y < height + 30)
-          fallingLeaves.forEach(leaf => {
-            leaf.age += elapsed
-            leaf.y += leaf.velocityY * elapsed
-            leaf.x += Math.sin(leaf.age * .7) * 3 * elapsed
-            leaf.rotation += leaf.rotationSpeed * elapsed
-            const lifeFade = Math.min(leaf.age, 18 - leaf.age, 1)
-            drawLeaf(leaf.x, leaf.y, leaf.size, leaf.rotation, .38 * lifeFade * fadeAtTextEdges(leaf.x, leaf.y, exclusions, leaf.size))
-          })
-        }
+      for (const branch of canopy.branches) {
+        drawTaperedBranch(ctx, branch, palette)
+      }
+      for (const blossom of canopy.blossoms) {
+        if (blossom.layer !== 'back') continue
+        const fade = fadeAtTextEdges(blossom.x, blossom.y, textExclusions, blossom.radius * 0.48)
+        drawBlossom(ctx, blossom, palette, fade * (variant === 'search' ? 0.95 : 0.82), smoothedPulse, breezeSway)
+      }
+      for (const bud of canopy.buds) {
+        const fade = fadeAtTextEdges(bud.x, bud.y, textExclusions, bud.size)
+        drawBud(ctx, bud, palette, fade, breezeSway)
+      }
+      for (const blossom of canopy.blossoms) {
+        if (blossom.layer !== 'front') continue
+        const fade = fadeAtTextEdges(blossom.x, blossom.y, textExclusions, blossom.radius * 0.46)
+        drawBlossom(ctx, blossom, palette, fade * (variant === 'search' ? 0.98 : 0.88), smoothedPulse, breezeSway)
+      }
+      ctx.restore()
 
-        function drawBlossom(x: number, y: number, radius: number, breeze: number, seed: number) {
-          const context = p.drawingContext
-          context.save()
-          context.translate(x + breeze, y)
-          context.rotate(seed * 0.42 + breeze * 0.015)
-          context.strokeStyle = palette.accent
-          context.lineWidth = 0.8
-          context.fillStyle = palette.petals?.[seed % 10] ?? palette.accent
-          context.globalAlpha = document.documentElement.dataset.theme === 'dark' ? .24 : .22
+      // Falling 3D-fluttering petals with gentle interactive pointer gathering
+      fallingPetals = fallingPetals.filter(
+        (petal) =>
+          petal.isStill ||
+          (petal.age < petal.lifetime && petal.y < height + 40 && petal.x > -48 && petal.x < width + 48),
+      )
 
-          for (let petal = 0; petal < 5; petal += 1) {
-            context.save()
-            context.rotate((Math.PI * 2 * petal) / 5 + Math.sin(seed + petal * 3) * .06)
-            context.scale(1, .9 + .1 * Math.sin(seed * 2 + petal))
-            context.beginPath()
-            context.moveTo(0, 0)
-            context.bezierCurveTo(-radius * 0.39, -radius * 0.34, -radius * 0.36, -radius * 0.9, -radius * 0.09, -radius)
-            context.quadraticCurveTo(0, -radius * 0.86, radius * 0.09, -radius)
-            context.bezierCurveTo(radius * 0.36, -radius * 0.9, radius * 0.39, -radius * 0.34, 0, 0)
-            context.closePath()
-            context.fill()
-            context.globalAlpha = .6
-            context.stroke()
-            context.restore()
-          }
+      const pointerActive = pointerIsActive && !reducedMotion.matches && !document.hidden
+      for (let i = 0; i < fallingPetals.length; i += 1) {
+        const petal = fallingPetals[i]
+        if (!petal.isStill && !reducedMotion.matches && !document.hidden) {
+          petal.age += dt
+          const swayForce = Math.sin(petal.age * petal.swayFreq + petal.swayPhase) * 26 * petal.depth
+          const breezeDrift = (-12 - smoothedPulse * 24) * petal.depth
+          petal.vx += (swayForce + breezeDrift) * dt
+          petal.vy += (12 + 10 * petal.depth) * dt
 
-          context.globalAlpha = .55
-          context.strokeStyle = palette.secondary
-          context.fillStyle = palette.accent
-          context.lineWidth = 0.65
-          for (let stamen = 0; stamen < 5; stamen += 1) {
-            const angle = (Math.PI * 2 * stamen) / 5 + seed * 0.3
-            const endX = Math.cos(angle) * radius * 0.26
-            const endY = Math.sin(angle) * radius * 0.26
-            context.beginPath()
-            context.moveTo(0, 0)
-            context.lineTo(endX, endY)
-            context.stroke()
-            context.beginPath()
-            context.arc(endX, endY, radius * 0.025, 0, Math.PI * 2)
-            context.fill()
-          }
+          if (pointerActive) {
+            const stillness = clamp((now - lastPointerMove - 90) / 850, 0, 1)
+            const settle = stillness * stillness * (3 - 2 * stillness)
+            const dx = pointerX - petal.x
+            const dy = pointerY - petal.y
+            const dist = Math.max(1, Math.hypot(dx, dy))
+            const ux = dx / dist
+            const uy = dy / dist
+            const reach = pointerKind === 'touch' ? 220 : 380
+            const influence = Math.pow(clamp(1 - dist / reach, 0, 1), 1.45)
+            const restRadius = (pointerKind === 'touch' ? 38 : 56) + Math.sin(i * 1.7) * 9
+            const radial = clamp((dist - restRadius) * (1.6 + settle * 7.8), -340, 420) * influence
+            const tangent = (12 + Math.sin(i * 2.3) * 14) * influence
+            const drag = Math.exp(-(1.2 + settle * 2.3) * dt)
+            petal.vx = (petal.vx + (ux * radial - uy * tangent) * dt) * drag
+            petal.vy = (petal.vy + (uy * radial + ux * tangent) * dt) * drag
 
-          context.beginPath()
-          context.fillStyle = palette.secondary
-          context.arc(0, 0, radius * 0.17, 0, Math.PI * 2)
-          context.fill()
-          context.beginPath()
-          context.fillStyle = palette.accent
-          context.arc(radius * 0.18, -radius * 0.08, radius * 0.045, 0, Math.PI * 2)
-          context.fill()
-          context.restore()
-        }
-
-        function spawnPetalBurst(now: number) {
-          const sources = blossomAnchors
-          if (sources.length === 0) return
-          const available = Math.max(0, 10 - fallingPetals.length)
-          const count = Math.min(2, available)
-          for (let index = 0; index < count; index += 1) {
-            const source = sources[(Math.floor(now / 7000) + index) % sources.length]
-            const jitter = Math.sin(now * 0.003 + index * 2.1)
-            fallingPetals.push({
-              x: source.x + jitter * 8,
-              y: source.y,
-              velocityX: jitter * 7,
-              velocityY: 4 + index * 1.8,
-              rotation: jitter,
-              rotationSpeed: jitter * 0.7,
-              size: clamp(Math.min(width, height) * 0.035, 12, 28) + index * 2,
-              age: 0,
-              tone: (Math.floor(now / 1800) + index) % 10,
-            })
-          }
-          nextPetalAt = now + 1800
-        }
-
-        function drawFallingPetals(now: number, textExclusions: DOMRect[]) {
-          if (!reducedMotion.matches && !document.hidden && now >= nextPetalAt) spawnPetalBurst(now)
-          const elapsed = clamp((now - lastPetalFrame) / 1000, 0, 0.05)
-          lastPetalFrame = now
-          const context = p.drawingContext
-
-          fallingPetals = fallingPetals.filter((petal) => petal.isStill || (petal.age < PETAL_LIFETIME_SECONDS && petal.y < height + 30))
-          fallingPetals.forEach((petal, index) => {
-            if (!petal.isStill && !reducedMotion.matches && !document.hidden) {
-              petal.age += elapsed
-              petal.velocityY += 8 * elapsed
-              petal.velocityX += Math.sin(petal.age * 1.7 + petal.rotation) * elapsed * 4
-              if (pointerIsActive) {
-                const stillness = clamp((now - lastPointerMove - 100) / 850, 0, 1)
-                const settle = stillness * stillness * (3 - 2 * stillness)
-                const deltaX = pointerX - petal.x
-                const deltaY = pointerY - petal.y
-                const distance = Math.max(1, Math.hypot(deltaX, deltaY))
-                const unitX = deltaX / distance
-                const unitY = deltaY / distance
-                const reach = pointerKind === 'touch' ? 220 : 380
-                const influence = Math.pow(clamp(1 - distance / reach, 0, 1), 1.5)
-                const restingRadius = (pointerKind === 'touch' ? 38 : 56) + Math.sin(index * 1.7) * 8
-                // A soft repulsive core creates breathing room without assigning ring slots.
-                const radialForce = clamp((distance - restingRadius) * (1.5 + settle * 8), -360, 430) * influence
-                const tangentForce = (10 + Math.sin(index * 2.3) * 13) * influence
-                const drag = Math.exp(-(1.2 + settle * 2.4) * elapsed)
-                petal.velocityX = (petal.velocityX + (unitX * radialForce - unitY * tangentForce) * elapsed) * drag
-                petal.velocityY = (petal.velocityY + (unitY * radialForce + unitX * tangentForce) * elapsed) * drag
-                // Local separation preserves distinct petals as the cloud gathers.
-                for (let otherIndex = index + 1; otherIndex < fallingPetals.length; otherIndex += 1) {
-                  const other = fallingPetals[otherIndex]
-                  const gapX = petal.x - other.x
-                  const gapY = petal.y - other.y
-                  const gap = Math.hypot(gapX, gapY)
-                  if (gap > 0 && gap < 17) {
-                    const pressure = (17 - gap) * 9 * elapsed / gap
-                    petal.velocityX += gapX * pressure
-                    petal.velocityY += gapY * pressure
-                    other.velocityX -= gapX * pressure
-                    other.velocityY -= gapY * pressure
-                  }
-                }
+            // Soft swarm separation
+            for (let j = i + 1; j < fallingPetals.length; j += 1) {
+              const other = fallingPetals[j]
+              const gx = petal.x - other.x
+              const gy = petal.y - other.y
+              const gap = Math.hypot(gx, gy)
+              if (gap > 0 && gap < 19) {
+                const push = ((19 - gap) * 9.5 * dt) / gap
+                petal.vx += gx * push
+                petal.vy += gy * push
+                other.vx -= gx * push
+                other.vy -= gy * push
               }
-              const speed = Math.hypot(petal.velocityX, petal.velocityY)
-              const maxSpeed = pointerIsActive ? 420 : 68
-              if (speed > maxSpeed) {
-                petal.velocityX = (petal.velocityX / speed) * maxSpeed
-                petal.velocityY = (petal.velocityY / speed) * maxSpeed
-              }
-              petal.x += petal.velocityX * elapsed
-              petal.y += petal.velocityY * elapsed
-              petal.rotation += petal.rotationSpeed * elapsed
-              petal.velocityX *= Math.pow(.997, elapsed * 24)
-              petal.velocityY *= Math.pow(.999, elapsed * 24)
             }
-
-            const fade = petal.isStill ? 1 : Math.min(1, (PETAL_LIFETIME_SECONDS - petal.age) * 2)
-            const marginFade = fadeAtTextEdges(petal.x, petal.y, textExclusions, petal.size)
-            context.save()
-            context.translate(petal.x, petal.y)
-            context.rotate(petal.rotation)
-            context.globalAlpha = Math.max(0, fade * marginFade) * 0.84
-            context.fillStyle = palette.petals?.[petal.tone ?? 0] ?? palette.accent
-            context.strokeStyle = palette.muted
-            context.lineWidth = 0.55
-            context.beginPath()
-            context.moveTo(-petal.size * 0.55, 0)
-            context.bezierCurveTo(-petal.size * 0.2, -petal.size * 0.55, petal.size * 0.3, -petal.size * 0.6, petal.size * 0.55, 0)
-            context.bezierCurveTo(petal.size * 0.25, petal.size * 0.5, -petal.size * 0.2, petal.size * 0.55, -petal.size * 0.55, 0)
-            context.closePath()
-            context.fill()
-            context.globalAlpha = .6
-            context.stroke()
-            context.restore()
-          })
-        }
-
-        function getTextExclusions() {
-          const selectors = variant === 'search'
-            ? '.cluster-nav, .wordmark, .theme-toggle, .search-form, .result-shelf__heading, .result-card, .lookup-message'
-            : '.cluster-nav, .reader-tools, .lyric-reader__identity, .lyric-reader__lines, .reader-comments__header, .reader-comments__state, .reader-comments__item, .reader-comments__actions, .reader-state > :not(.ambient-canvas):not(.canopy-space)'
-          const surfaces = document.querySelectorAll<HTMLElement>(selectors)
-          const exclusions: DOMRect[] = []
-          surfaces.forEach((surface) => {
-            if (surface.closest('[hidden]')) return
-            const bounds = surface.getBoundingClientRect()
-            if (bounds.width === 0 || bounds.height === 0) return
-            const padding = surface.matches('.lyric-reader__lines') ? 20 : 10
-            exclusions.push(new DOMRect(bounds.left - padding, bounds.top - padding, bounds.width + padding * 2, bounds.height + padding * 2))
-          })
-          return exclusions
-        }
-
-        function fadeAtTextEdges(x: number, y: number, exclusions: DOMRect[], radius = 0) {
-          let opacity = 1
-          exclusions.forEach((bounds) => {
-            const outsideX = Math.max(bounds.left - x, 0, x - bounds.right)
-            const outsideY = Math.max(bounds.top - y, 0, y - bounds.bottom)
-            const distance = Math.max(0, Math.hypot(outsideX, outsideY) - radius)
-            if (distance === 0) opacity = 0
-            else if (distance < 28) opacity = Math.min(opacity, distance / 28)
-          })
-          return opacity
-        }
-      }, host)
-
-      const redraw = () => {
-        geometryDirty = true
-        paletteDirty = true
-        if (!sketch || document.hidden) return
-        if (!sketch.isLooping?.()) sketch.redraw()
-      }
-      const emitPointerPetals = () => {
-        const now = performance.now()
-        if (!pointerIsActive || now - lastEmission < EMISSION_INTERVAL_MS) return
-        lastEmission = now
-        for (let index = 0; index < 3; index += 1) {
-          if (fallingPetals.length >= MAX_PETALS) {
-            const distantPetal = fallingPetals.findIndex(petal => Math.hypot(petal.x - pointerX, petal.y - pointerY) > 280)
-            if (distantPetal < 0) break
-            fallingPetals.splice(distantPetal, 1)
           }
-          pointerPhase += 2.39996
-          fallingPetals.push({ x: pointerX + Math.cos(pointerPhase) * 75, y: pointerY + Math.sin(pointerPhase) * 75,
-            velocityX: 0, velocityY: 0, rotation: pointerPhase, rotationSpeed: .35, size: 10 + index * 2, age: 0, tone: Math.floor(pointerPhase) % 10 })
+
+          const speed = Math.hypot(petal.vx, petal.vy)
+          const maxSpeed = pointerActive ? 410 : 66 * petal.depth
+          if (speed > maxSpeed) {
+            const scale = maxSpeed / speed
+            petal.vx *= scale
+            petal.vy *= scale
+          }
+
+          petal.x += petal.vx * dt
+          petal.y += petal.vy * dt
+          petal.rotation += (petal.rotationSpeed + Math.sin(petal.tumble) * 0.4) * dt
+          petal.tumble += petal.tumbleSpeed * dt
+          const damping = Math.exp(-0.22 * dt)
+          petal.vx *= damping
+          petal.vy *= Math.exp(-0.08 * dt)
         }
+
+        const lifeFade = petal.isStill
+          ? 1
+          : Math.min(1, petal.age * 1.6, (petal.lifetime - petal.age) * 1.4)
+        const edgeFade = fadeAtTextEdges(petal.x, petal.y, textExclusions, petal.size * 0.8)
+        drawFallingPetal(ctx, petal, palette, lifeFade * edgeFade * 0.88)
       }
-      const onPointerMove = (event: PointerEvent) => {
-        if (reducedMotion.matches) return
-        if (event.pointerType !== 'mouse' && event.pointerType !== 'touch' && event.pointerType !== 'pen') return
-        const eventTime = performance.now()
-        if (Math.hypot(event.clientX - pointerX, event.clientY - pointerY) > .5) lastPointerMove = eventTime
-        pointerKind = event.pointerType
-        pointerX = event.clientX
-        pointerY = event.clientY
-        pointerIsActive = event.pointerType === 'mouse' || event.buttons > 0
-        const inUpperRight = pointerX > window.innerWidth * 0.52 && pointerY > 70 && pointerY < window.innerHeight * 0.7
-        pointerBreeze = inUpperRight ? clamp((pointerX / window.innerWidth - 0.5) * 1.4, 0, 0.7) : 0
-        lastBreeze = performance.now()
-        emitPointerPetals()
-        sketch?.loop()
+    }
+
+    const stopLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
       }
-      const onPointerDown = (event: PointerEvent) => {
-        if (reducedMotion.matches) return
-        pointerKind = event.pointerType
-        pointerX = event.clientX
-        pointerY = event.clientY
-        pointerIsActive = true
+    }
+
+    const tick = (now: number) => {
+      rafId = null
+      if (disposed || document.hidden || reducedMotion.matches) return
+      paint(now)
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    const startLoop = () => {
+      if (disposed || document.hidden || reducedMotion.matches || rafId !== null) return
+      lastFrameTime = performance.now()
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    const redrawOnce = () => {
+      geometryDirty = true
+      paletteDirty = true
+      if (disposed || document.hidden) return
+      paint(performance.now())
+    }
+
+    resize()
+    if (reducedMotion.matches) {
+      fallingPetals = createStillPetals(width, height)
+      paint(performance.now())
+    } else {
+      // Seed a few delicate mid-air petals so the first frame feels alive
+      for (let i = 0; i < (width <= 720 ? 3 : 5); i += 1) {
+        const depth = 0.65 + (i % 3) * 0.22
+        fallingPetals.push({
+          x: width * (0.62 + (i * 0.083) % 0.34),
+          y: height * (0.18 + (i * 0.145) % 0.56),
+          vx: -10 - i * 2,
+          vy: 14 + i * 2,
+          rotation: i * 1.15,
+          rotationSpeed: (i % 2 === 0 ? 1 : -1) * 0.45,
+          tumble: i * 0.85,
+          tumbleSpeed: 1.1 + (i % 3) * 0.32,
+          size: 11 + (i % 3) * 3,
+          depth,
+          age: 1,
+          lifetime: 26,
+          tone: i % 4,
+          swayPhase: i * 1.4,
+          swayFreq: 0.9 + (i % 2) * 0.3,
+        })
+      }
+      paint(performance.now())
+      if (!document.hidden) startLoop()
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (reducedMotion.matches) return
+      if (event.pointerType !== 'mouse' && event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+      if (Math.hypot(event.clientX - pointerX, event.clientY - pointerY) > 0.5) {
         lastPointerMove = performance.now()
-        emitPointerPetals()
-        sketch?.loop()
       }
-      const onPointerUp = () => {
+      pointerKind = event.pointerType
+      pointerX = event.clientX
+      pointerY = event.clientY
+      pointerIsActive = event.pointerType === 'mouse' || event.buttons > 0
+      emitPointerPetals()
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (reducedMotion.matches) return
+      pointerKind = event.pointerType
+      pointerX = event.clientX
+      pointerY = event.clientY
+      pointerIsActive = true
+      lastPointerMove = performance.now()
+      emitPointerPetals()
+    }
+
+    const onPointerUp = () => {
+      pointerIsActive = false
+    }
+
+    const onPointerLeave = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') {
         pointerIsActive = false
-        sketch?.loop()
       }
-      const onPointerLeave = (event: PointerEvent) => {
-        if (event.pointerType === 'mouse') {
-          pointerIsActive = false
-          pointerBreeze = 0
-          lastBreeze = performance.now()
-          sketch?.loop()
-        }
+    }
+
+    const onResize = () => {
+      resize()
+      if (reducedMotion.matches) paint(performance.now())
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop()
+      } else {
+        redrawOnce()
+        if (!reducedMotion.matches) startLoop()
       }
-      const onVisibilityChange = () => {
-        if (document.hidden) {
-          if (petalTimer !== null) window.clearTimeout(petalTimer)
-          petalTimer = null
-          sketch?.noLoop()
-        } else redraw()
-      }
-      const onReducedMotionChange = () => {
-        lastBreeze = reducedMotion.matches ? 0 : performance.now()
+    }
+
+    const onReducedMotionChange = () => {
+      if (reducedMotion.matches) {
+        stopLoop()
+        fallingPetals = createStillPetals(width, height)
+        paint(performance.now())
+      } else {
         fallingPetals = []
-        fallingLeaves = []
-        if (reducedMotion.matches) fallingPetals = createStillPetals(window.innerWidth, window.innerHeight)
-        else nextPetalAt = performance.now() + 900
-        sketch?.redraw()
+        nextPetalAt = performance.now() + 700
+        startLoop()
       }
-      const onScroll = redraw
-      const themeObserver = new MutationObserver(redraw)
-      const layoutObserver = new ResizeObserver(redraw)
+    }
 
-      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-      layoutObserver.observe(document.body)
-      window.addEventListener('pointermove', onPointerMove, { passive: true })
-      window.addEventListener('pointerdown', onPointerDown, { passive: true })
-      window.addEventListener('pointerup', onPointerUp, { passive: true })
-      window.addEventListener('pointercancel', onPointerUp, { passive: true })
-      window.addEventListener('pointerleave', onPointerLeave, { passive: true })
-      window.addEventListener('scroll', onScroll, { passive: true })
-      document.addEventListener('visibilitychange', onVisibilityChange)
-      reducedMotion.addEventListener('change', onReducedMotionChange)
-
-      cleanupSketchEvents = () => {
-        themeObserver.disconnect()
-        layoutObserver.disconnect()
-        window.removeEventListener('pointermove', onPointerMove)
-        window.removeEventListener('pointerdown', onPointerDown)
-        window.removeEventListener('pointerup', onPointerUp)
-        window.removeEventListener('pointercancel', onPointerUp)
-        window.removeEventListener('pointerleave', onPointerLeave)
-        window.removeEventListener('scroll', onScroll)
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-        reducedMotion.removeEventListener('change', onReducedMotionChange)
-      }
+    const themeObserver = new MutationObserver(() => {
+      paletteDirty = true
+      if (reducedMotion.matches) paint(performance.now())
     })
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    })
+
+    const layoutObserver =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(redrawOnce) : null
+    layoutObserver?.observe(document.body)
+
+    window.addEventListener('resize', onResize, { passive: true })
+    window.addEventListener('scroll', redrawOnce, { passive: true })
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
+    window.addEventListener('pointerdown', onPointerDown, { passive: true })
+    window.addEventListener('pointerup', onPointerUp, { passive: true })
+    window.addEventListener('pointercancel', onPointerUp, { passive: true })
+    window.addEventListener('pointerleave', onPointerLeave, { passive: true })
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    reducedMotion.addEventListener('change', onReducedMotionChange)
 
     return () => {
       disposed = true
-      if (petalTimer !== null) window.clearTimeout(petalTimer)
-      cleanupSketchEvents()
-      sketch?.remove()
+      stopLoop()
+      themeObserver.disconnect()
+      layoutObserver?.disconnect()
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', redrawOnce)
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      window.removeEventListener('pointerleave', onPointerLeave)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      reducedMotion.removeEventListener('change', onReducedMotionChange)
     }
   }, [variant])
 
-  return <div ref={hostRef} className={className ?? 'ambient-canvas'} aria-hidden="true" />
+  return (
+    <div ref={hostRef} className={className ?? 'ambient-canvas'} aria-hidden="true">
+      <canvas ref={canvasRef} aria-hidden="true" />
+    </div>
+  )
 }

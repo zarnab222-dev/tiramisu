@@ -10,6 +10,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4187',
     trace: 'on-first-retry',
     reducedMotion: 'reduce',
+    ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}),
   },
   webServer: {
     command: 'npm run dev -- --host 127.0.0.1 --port 4187',

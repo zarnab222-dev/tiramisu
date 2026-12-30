@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#eae8f2" />
+    <meta name="theme-color" content="#fbf4f6" />
+    <meta name="tiramisu-build" content="__BUILD_SHA__" />
     <script>
       (() => {
         const root = document.documentElement
@@ -32,21 +33,23 @@
         root.dataset.themePreference = preference
         root.style.colorScheme = resolved
         const themeColor = document.querySelector('meta[name="theme-color"]')
-        if (themeColor) themeColor.setAttribute('content', resolved === 'dark' ? '#262333' : '#eae8f2')
+        if (themeColor) themeColor.setAttribute('content', resolved === 'dark' ? '#140d12' : '#fbf4f6')
       })()
     </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="description" content="lyrics" />
+    <meta name="description" content="a quiet floral lyric reader with optional synced listening and halation light." />
     <meta property="og:title" content="tiramisu" />
-    <meta property="og:description" content="lyrics" />
+    <meta property="og:description" content="a quiet floral lyric reader with optional synced listening and halation light." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="tiramisu" />
-    <meta name="twitter:description" content="lyrics" />
+    <meta name="twitter:description" content="a quiet floral lyric reader with optional synced listening and halation light." />
     <title>tiramisu</title>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/bootstrap.tsx"></script>
-  <script src="/shin86-signature.js" defer></script><script type="module" src="/signature-placement.js"></script></body>
+    <script src="/shin86-signature.js" defer></script>
+    <script type="module" src="/signature-placement.js"></script>
+  </body>
 </html>

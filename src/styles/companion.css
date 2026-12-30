@@ -1,0 +1,381 @@
+/* Listening companion dock — quiet, consolidated YouTube & local audio sheet */
+
+.companion-dock {
+  position: fixed;
+  right: max(1.25rem, env(safe-area-inset-right));
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  z-index: 25;
+  width: min(calc(100vw - 2rem), 23rem);
+  max-height: min(82svh, 34rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem 1.05rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  background: var(--dock-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 18px 46px var(--shadow), inset 0 1px 0 var(--rim);
+  color: var(--ink);
+}
+
+.companion-dock__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.85rem;
+}
+
+.companion-dock__tabs {
+  display: inline-flex;
+  gap: 0.15rem;
+  padding: 0.18rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-solid);
+}
+
+.companion-dock__tabs button {
+  min-height: 2rem;
+  padding: 0.3rem 0.72rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-transform: lowercase;
+  cursor: pointer;
+  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+}
+
+.companion-dock__tabs button[aria-selected='true'] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--accent-wash);
+}
+
+.companion-dock__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 1rem;
+  cursor: pointer;
+  transition: color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+}
+
+.companion-dock__close:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.companion-dock__status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.companion-dock__signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.companion-dock__signal-dot {
+  inline-size: 0.42rem;
+  block-size: 0.42rem;
+  border: 1.2px solid var(--accent);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.companion-dock__signal-dot[data-live='true'] {
+  background: var(--accent);
+}
+
+/* YouTube section */
+.companion-dock__featured {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-solid);
+}
+
+.companion-dock__featured-copy {
+  min-width: 0;
+  display: grid;
+  gap: 0.1rem;
+}
+
+.companion-dock__featured-copy strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.companion-dock__featured-copy span {
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+}
+
+.companion-dock__form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+
+.companion-dock__form input {
+  min-width: 0;
+  min-height: 2.65rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.companion-dock__form input::placeholder {
+  color: var(--ink-faint);
+}
+
+.companion-dock__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2.65rem;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  text-transform: lowercase;
+  cursor: pointer;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.companion-dock__btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.companion-dock__btn:active {
+  transform: scale(0.96);
+}
+
+.companion-dock__btn--primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface-solid);
+}
+
+.companion-dock__btn--primary:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface-solid);
+}
+
+/* Visible >= 200x200 compliant YouTube player viewport */
+.companion-dock__yt-frame {
+  position: relative;
+  width: 100%;
+  min-width: 220px;
+  min-height: 200px;
+  aspect-ratio: 16 / 9;
+  margin: 0.75rem 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper-deep);
+}
+
+.companion-dock__yt-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.companion-dock__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.companion-dock__links a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.companion-dock__links a:hover {
+  color: var(--accent);
+}
+
+.companion-dock__error {
+  margin: 0.5rem 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 10px;
+  background: var(--accent-wash);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+/* Local audio controls */
+.companion-dock__drop {
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  padding: 1.15rem 0.85rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface-solid);
+  text-align: center;
+}
+
+.companion-dock__drop p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.companion-dock__drop input[type='file'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.companion-dock__audio-bar {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-solid);
+}
+
+.companion-dock__audio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.companion-dock__audio-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.companion-dock__scrubber {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+/* Sync offset + auto-follow footer */
+.companion-dock__sync {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+
+.companion-dock__sync-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  font-size: var(--text-sm);
+}
+
+.companion-dock__nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.companion-dock__nudge-group button {
+  min-height: 2.1rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.companion-dock__nudge-group button:hover {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.companion-dock__follow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  min-height: 2.2rem;
+  padding: 0.3rem 0.68rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  font-weight: 550;
+  text-transform: lowercase;
+  cursor: pointer;
+}
+
+.companion-dock__follow-btn[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+@media (max-width: 700px) {
+  .companion-dock {
+    left: max(0.75rem, env(safe-area-inset-left));
+    right: max(0.75rem, env(safe-area-inset-right));
+    bottom: max(0.75rem, env(safe-area-inset-bottom));
+    width: auto;
+    border-radius: 18px;
+  }
+
+  .companion-dock__form input {
+    font-size: 16px;
+  }
+}

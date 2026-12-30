@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { Dispatch, KeyboardEvent } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { LyricsProvider, LyricsSearchField, TrackSummary } from './domain'
@@ -9,27 +9,57 @@ import { classifyLyricsFailure } from './lookup/lyricsFailure'
 import { CommentsPanel } from './comments/CommentsPanel'
 import type { CommentsStatus, GeniusComment, GeniusCommentsResponse } from './comments/CommentsPanel'
 import type { AmbientCanvasProps } from './presentation/AmbientCanvas'
+import { CompanionDock } from './presentation/CompanionDock'
+import type { CompanionControlHandle } from './presentation/CompanionDock'
 import { FocusModeToggle } from './presentation/FocusModeToggle'
 import { LyricReader } from './presentation/LyricReader'
-import { ResultSymbolToy } from './presentation/ResultSymbolToy'
 import { ThemeToggle } from './presentation/ThemeToggle'
+import { buildLyricCueIndex, findActiveCue, sampleLyricReactiveFrame } from './playback'
+import type { ReactiveFrame, ReactivitySource } from './playback'
 import { ThemeProvider } from './theme'
-import './styles/presentation.css'
-import './App.css'
-import './styles/bloom.css'
+import './styles/app.css'
+import './styles/reader.css'
 
 const LYRICS_FAILURE_COPY = {
-  'not-found': ['lyrics not found', 'we couldn’t find lyrics for this recording yet.', 'the current sources returned no readable lyric sheet. you can retry later or search Genius.'],
-  instrumental: ['instrumental', 'this recording has no sung lyrics.', 'the source identifies this recording as instrumental.'],
-  restricted: ['source restricted', 'the source does not allow this request.', 'lyrics access is restricted. you can open an external search for this song.'],
-  ambiguous: ['recording unconfirmed', 'the source could not confirm this recording.', 'its title, artist, album, or duration did not uniquely match the selected recording.'],
-  'provider-unavailable': ['source unavailable', 'the lyric source is temporarily unavailable.', 'please retry after the source recovers. this does not mean the lyrics are missing.'],
+  'not-found': [
+    'lyrics not found',
+    'we couldn’t find lyrics for this recording yet.',
+    'the current sources returned no readable lyric sheet. you can retry later or search Genius.',
+  ],
+  instrumental: [
+    'instrumental',
+    'this recording has no sung lyrics.',
+    'the source identifies this recording as instrumental.',
+  ],
+  restricted: [
+    'source restricted',
+    'the source does not allow this request.',
+    'lyrics access is restricted. you can open an external search for this song.',
+  ],
+  ambiguous: [
+    'recording unconfirmed',
+    'the source could not confirm this recording.',
+    'its title, artist, album, or duration did not uniquely match the selected recording.',
+  ],
+  'provider-unavailable': [
+    'source unavailable',
+    'the lyric source is temporarily unavailable.',
+    'please retry after the source recovers. this does not mean the lyrics are missing.',
+  ],
 } as const
 
+type AtmosphereMode = 'blossoms' | 'halation'
+
 const defaultProvider = new TiramisuLyricsProvider()
+
 const AmbientCanvas = lazy(async () => {
   const module = await import('./presentation/AmbientCanvas')
   return { default: module.AmbientCanvas }
+})
+
+const HalationCanvas = lazy(async () => {
+  const module = await import('./halation/HalationCanvas')
+  return { default: module.HalationCanvas }
 })
 
 function AmbientLayer(props: AmbientCanvasProps) {
@@ -40,6 +70,14 @@ function AmbientLayer(props: AmbientCanvasProps) {
   )
 }
 
+function formatDuration(seconds?: number): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
+  const rounded = Math.round(seconds)
+  const mins = Math.floor(rounded / 60)
+  const secs = rounded % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
 export interface AppProps {
   provider?: LyricsProvider
 }
@@ -48,7 +86,21 @@ function App({ provider = defaultProvider }: AppProps) {
   const portfolioHost = window.location.hostname === 'lyrics.zarnab.dev' ? 'zarnab.dev' : 'sanji3.dev'
   return (
     <ThemeProvider>
-      <nav className="cluster-nav" aria-label="cluster"><a className="cluster-return" href={`https://${portfolioHost}/`}><span aria-hidden="true">←</span> {portfolioHost}</a><a className="cluster-return community-link" href="https://discord.gg/d6Q4yJuMgP" target="_blank" rel="noopener noreferrer">Egghead Island ↗</a></nav>
+      <div className="safari-edge safari-edge--top" aria-hidden="true" />
+      <div className="safari-edge safari-edge--bottom" aria-hidden="true" />
+      <nav className="cluster-nav" aria-label="cluster">
+        <a className="cluster-return" href={`https://${portfolioHost}/`}>
+          <span aria-hidden="true">←</span> {portfolioHost}
+        </a>
+        <a
+          className="cluster-return community-link"
+          href="https://discord.gg/d6Q4yJuMgP"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Egghead Island ↗
+        </a>
+      </nav>
       <a className="skip-link" href="#main-content">skip to content</a>
       <AppRoutes provider={provider} />
     </ThemeProvider>
@@ -139,29 +191,39 @@ function AppRoutes({ provider }: { provider: LyricsProvider }) {
 
   return (
     <Routes>
-      <Route path="/" element={
-        <SearchView
-          query={state.query}
-          submittedQuery={submitted.query}
-          status={state.searchStatus}
-          results={state.results}
-          error={state.searchError}
-          searchField={searchField}
-          onQueryChange={(query) => dispatch({ type: 'queryChanged', query })}
-          onSearchFieldChange={setSearchField}
-          onSearch={submitSearch}
-          onRetry={() => search(submitted.query, submitted.field)}
-          returnPosition={returnPosition}
-          onOpen={(trackId) => {
-            returnPosition.current = { scrollY: window.scrollY, trackId }
-            navigate(`/lyrics/${trackId}`)
-          }}
-        />
-      } />
-      <Route path="/lyrics/:trackId" element={
-        <LyricsView provider={provider} state={state} dispatch={dispatch}
-          returnUrl={searchUrl(submitted.query, submitted.field)} />
-      } />
+      <Route
+        path="/"
+        element={
+          <SearchView
+            query={state.query}
+            submittedQuery={submitted.query}
+            status={state.searchStatus}
+            results={state.results}
+            error={state.searchError}
+            searchField={searchField}
+            onQueryChange={(query) => dispatch({ type: 'queryChanged', query })}
+            onSearchFieldChange={setSearchField}
+            onSearch={submitSearch}
+            onRetry={() => search(submitted.query, submitted.field)}
+            returnPosition={returnPosition}
+            onOpen={(trackId) => {
+              returnPosition.current = { scrollY: window.scrollY, trackId }
+              navigate(`/lyrics/${trackId}`)
+            }}
+          />
+        }
+      />
+      <Route
+        path="/lyrics/:trackId"
+        element={
+          <LyricsView
+            provider={provider}
+            state={state}
+            dispatch={dispatch}
+            returnUrl={searchUrl(submitted.query, submitted.field)}
+          />
+        }
+      />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
@@ -209,6 +271,7 @@ function SearchView({
     })
     return () => cancelAnimationFrame(frame)
   }, [status, returnPosition])
+
   const isLoading = status === 'loading'
   const resultCount = status === 'ready'
     ? submittedQuery
@@ -223,7 +286,15 @@ function SearchView({
         <header className="search-view__masthead">
           <h1 className="wordmark">
             <Link to="/" aria-label="tiramisu home">
-              <span className="wordmark__dot" aria-hidden="true" />
+              <svg className="wordmark__petal" viewBox="0 0 16 16" aria-hidden="true">
+                <g transform="translate(8 8)" fill="currentColor">
+                  <path d="M0-1 C-2.2-3.4 -2.8-6.6 -0.7-7.4 C0-6.5 0-6.5 0.7-7.4 C2.8-6.6 2.2-3.4 0-1 Z" />
+                  <path d="M0-1 C-2.2-3.4 -2.8-6.6 -0.7-7.4 C0-6.5 0-6.5 0.7-7.4 C2.8-6.6 2.2-3.4 0-1 Z" transform="rotate(72)" />
+                  <path d="M0-1 C-2.2-3.4 -2.8-6.6 -0.7-7.4 C0-6.5 0-6.5 0.7-7.4 C2.8-6.6 2.2-3.4 0-1 Z" transform="rotate(144)" />
+                  <path d="M0-1 C-2.2-3.4 -2.8-6.6 -0.7-7.4 C0-6.5 0-6.5 0.7-7.4 C2.8-6.6 2.2-3.4 0-1 Z" transform="rotate(216)" />
+                  <path d="M0-1 C-2.2-3.4 -2.8-6.6 -0.7-7.4 C0-6.5 0-6.5 0.7-7.4 C2.8-6.6 2.2-3.4 0-1 Z" transform="rotate(288)" />
+                </g>
+              </svg>
               tiramisu
             </Link>
           </h1>
@@ -243,6 +314,9 @@ function SearchView({
             <label className="search-form__label" htmlFor="lyric-search">
               Search the lyric sheets
             </label>
+            <p className="search-form__lede">
+              lyric sheets set like print, with cherry blossoms, optional listening sync, and halation light.
+            </p>
             <fieldset className="search-form__modes">
               <legend>Search by</legend>
               {SEARCH_FIELDS.map(({ value, label, note }) => (
@@ -254,7 +328,10 @@ function SearchView({
                     checked={searchField === value}
                     onChange={() => onSearchFieldChange(value)}
                   />
-                  <span>{label}</span>
+                  <span>
+                    <span className="search-form__mode-dot" aria-hidden="true" />
+                    {label}
+                  </span>
                 </label>
               ))}
             </fieldset>
@@ -264,13 +341,13 @@ function SearchView({
                 name="query"
                 type="search"
                 value={query}
-                placeholder="Song title or artist"
+                placeholder="song title or artist"
                 aria-describedby="search-hint"
                 autoComplete="off"
                 enterKeyHint="search"
                 onChange={(event) => onQueryChange(event.target.value)}
               />
-              <button type="submit">
+              <button type="submit" className="search-form__submit">
                 <span>Look up</span>
                 <span aria-hidden="true">↗</span>
               </button>
@@ -278,7 +355,13 @@ function SearchView({
             <div className="search-form__help">
               <p id="search-hint">try a song title, artist, or both.</p>
               {query || submittedQuery ? (
-                <button type="button" onClick={() => void onSearch('', 'smart')}>clear search</button>
+                <button
+                  type="button"
+                  className="search-form__clear"
+                  onClick={() => void onSearch('', 'smart')}
+                >
+                  clear search
+                </button>
               ) : null}
             </div>
           </form>
@@ -291,10 +374,7 @@ function SearchView({
         >
           <div className="result-shelf__heading">
             <h2 id="result-heading">{submittedQuery ? `results for “${submittedQuery}”` : 'lyrics'}</h2>
-            <span className="result-shelf__count">
-              {resultCount ? <span className="result-shelf__count-dot" aria-hidden="true" /> : null}
-              {resultCount}
-            </span>
+            <span className="result-shelf__count">{resultCount}</span>
           </div>
 
           <p className="sr-only" role="status" aria-live="polite">
@@ -305,7 +385,9 @@ function SearchView({
                 : ''}
           </p>
 
-          {isLoading ? <p className="search-feedback">looking for {submittedQuery ? `“${submittedQuery}”` : 'lyric sheets'}…</p> : null}
+          {isLoading ? (
+            <p className="search-feedback">looking for {submittedQuery ? `“${submittedQuery}”` : 'lyric sheets'}…</p>
+          ) : null}
 
           {status === 'error' ? (
             <div className="lookup-message" role="alert">
@@ -324,30 +406,41 @@ function SearchView({
           ) : null}
 
           <ol ref={shelfRef} className="result-list" hidden={status !== 'ready'}>
-            {results.map((track, index) => (
-              <li key={track.id}>
-                <button
-                  type="button"
-                  className="result-card"
-                  data-track-id={track.id}
-                  onClick={() => onOpen(track.id)}
-                >
-                  <span className="result-card__identity">
-                    <strong>{track.title}</strong>
-                    <span>{track.artist}</span>
-                    {track.collection && track.collection !== 'Unknown album' ? <span className="result-card__collection">{track.collection}</span> : null}
-                    {track.lyricsAvailability === 'unknown' ? <span className="result-card__collection">lyrics not confirmed</span> : null}
-                  </span>
-                  <span className="result-card__toy">
-                    <ResultSymbolToy seed={`${track.id}-${index}`} />
-                  </span>
-                  <span className="result-card__arrow" aria-hidden="true">↗</span>
-                </button>
-              </li>
-            ))}
+            {results.map((track) => {
+              const duration = formatDuration(track.durationSeconds)
+              return (
+                <li key={track.id}>
+                  <button
+                    type="button"
+                    className="result-card"
+                    data-track-id={track.id}
+                    onClick={() => onOpen(track.id)}
+                  >
+                    <span className="result-card__petal" aria-hidden="true" />
+                    <span className="result-card__identity">
+                      <strong>{track.title}</strong>
+                      <span className="result-card__sub">
+                        <span>{track.artist}</span>
+                        {track.collection && track.collection !== 'Unknown album' ? (
+                          <span className="result-card__collection">{track.collection}</span>
+                        ) : null}
+                        {duration ? (
+                          <span className="result-card__collection tabular" aria-hidden="true">
+                            {duration}
+                          </span>
+                        ) : null}
+                        {track.lyricsAvailability === 'unknown' ? (
+                          <span className="result-card__collection">lyrics not confirmed</span>
+                        ) : null}
+                      </span>
+                    </span>
+                    <span className="result-card__arrow" aria-hidden="true">↗</span>
+                  </button>
+                </li>
+              )
+            })}
           </ol>
         </section>
-
       </div>
     </main>
   )
@@ -386,6 +479,23 @@ const initialTrackCommentsState: TrackCommentsState = {
   response: null,
 }
 
+interface TrackPlaybackUiState {
+  trackId?: string
+  listenOpen: boolean
+  offsetMs: number
+  activeLineId: string | null
+  isPlaybackActive: boolean
+  isPlaying: boolean
+}
+
+const initialTrackPlaybackUiState: TrackPlaybackUiState = {
+  listenOpen: false,
+  offsetMs: 0,
+  activeLineId: null,
+  isPlaybackActive: false,
+  isPlaying: false,
+}
+
 function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
   const { trackId } = useParams()
   useEffect(() => {
@@ -396,12 +506,33 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
   const [lyricsAttempt, setLyricsAttempt] = useState(0)
   const [now, setNow] = useState(Date.now)
   const [focusMode, setFocusMode] = useState(false)
+  const [atmosphere, setAtmosphere] = useState<AtmosphereMode>('blossoms')
+  const [halationNotice, setHalationNotice] = useState<string | null>(null)
+  const [autoFollow, setAutoFollow] = useState(true)
+  const [playbackUi, setPlaybackUi] = useState<TrackPlaybackUiState>(initialTrackPlaybackUiState)
   const [trackComments, setTrackComments] = useState<TrackCommentsState>(initialTrackCommentsState)
+
+  const trackPlayback = playbackUi.trackId === trackId ? playbackUi : initialTrackPlaybackUiState
+  const { listenOpen, offsetMs, activeLineId, isPlaybackActive, isPlaying } = trackPlayback
+  const offsetMsRef = useRef(0)
+  useEffect(() => {
+    offsetMsRef.current = offsetMs
+  }, [offsetMs])
+
+  const readerMainRef = useRef<HTMLElement>(null)
+  const readerToolsRef = useRef<HTMLElement>(null)
   const commentsController = useRef<AbortController | null>(null)
   const commentsRequestId = useRef(0)
   const lyricScrollPosition = useRef(0)
   const lyricsTabRef = useRef<HTMLButtonElement>(null)
   const commentsTabRef = useRef<HTMLButtonElement>(null)
+  const companionRef = useRef<CompanionControlHandle | null>(null)
+  const playbackRef = useRef<{
+    active: boolean
+    isPlaying: boolean
+    positionMs: number
+    reactivity: ReactivitySource
+  }>({ active: false, isPlaying: false, positionMs: 0, reactivity: 'idle' })
 
   useEffect(() => {
     if (!trackId) return undefined
@@ -410,7 +541,12 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
     const requestId = ++lyricsRequestId.current
     dispatch({ type: 'lyricsStarted', requestId, id: trackId })
     const timeout = setTimeout(() => {
-      dispatch({type: 'lyricsFailed', requestId, error: 'The lyric request took too long.', failure: {kind: 'provider-unavailable'}})
+      dispatch({
+        type: 'lyricsFailed',
+        requestId,
+        error: 'The lyric request took too long.',
+        failure: { kind: 'provider-unavailable' },
+      })
       controller.abort()
     }, 20_000)
 
@@ -422,12 +558,19 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
       .catch((error: unknown) => {
         if (controller.signal.aborted || isAbortError(error)) return
         setNow(Date.now())
-        dispatch({ type: 'lyricsFailed', requestId, error: messageFrom(error), failure: classifyLyricsFailure(error) })
+        dispatch({
+          type: 'lyricsFailed',
+          requestId,
+          error: messageFrom(error),
+          failure: classifyLyricsFailure(error),
+        })
       })
-
       .finally(() => clearTimeout(timeout))
 
-    return () => { clearTimeout(timeout); controller.abort() }
+    return () => {
+      clearTimeout(timeout)
+      controller.abort()
+    }
   }, [dispatch, provider, trackId, lyricsAttempt])
 
   useEffect(() => {
@@ -440,39 +583,167 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
     commentsController.current?.abort()
     commentsController.current = null
     commentsRequestId.current += 1
+    playbackRef.current = { active: false, isPlaying: false, positionMs: 0, reactivity: 'idle' }
 
     return () => commentsController.current?.abort()
   }, [trackId])
 
-  // A stale saved link can resolve through another provider while the URL keeps
-  // its original ID. The selected request ID, not the returned source ID,
-  // determines whether the document belongs to this reader route.
+  // Suspend auto-follow if the reader manually scrolls during synced playback.
+  useEffect(() => {
+    if (!isPlaying || !autoFollow) return undefined
+    const suspend = () => setAutoFollow(false)
+    window.addEventListener('wheel', suspend, { passive: true })
+    window.addEventListener('touchmove', suspend, { passive: true })
+    return () => {
+      window.removeEventListener('wheel', suspend)
+      window.removeEventListener('touchmove', suspend)
+    }
+  }, [isPlaying, autoFollow])
+
+  // Keep sticky song identity positioned cleanly right below the reader toolbar at every width.
+  useEffect(() => {
+    const tools = readerToolsRef.current
+    const main = readerMainRef.current
+    if (!tools || !main) return undefined
+    const syncToolsHeight = () => {
+      const height = Math.ceil(tools.getBoundingClientRect().height)
+      if (height > 0) main.style.setProperty('--reader-tools-height', `${height}px`)
+    }
+    const observer = new ResizeObserver(syncToolsHeight)
+    observer.observe(tools)
+    syncToolsHeight()
+    return () => observer.disconnect()
+  }, [trackId, focusMode, state.lyricsStatus])
+
   const document = state.selectedTrackId === trackId ? state.document : null
+  const cueIndex = useMemo(
+    () => (document ? buildLyricCueIndex(document.lines, document.track.durationSeconds) : null),
+    [document],
+  )
+
+  const handlePlaybackChange = useCallback(
+    (update: {
+      active: boolean
+      isPlaying: boolean
+      positionMs: number
+      durationMs: number | null
+      reactivity: ReactivitySource
+    }) => {
+      playbackRef.current = {
+        active: update.active,
+        isPlaying: update.isPlaying,
+        positionMs: update.positionMs,
+        reactivity: update.reactivity,
+      }
+      const nextActiveLine =
+        update.active && cueIndex?.hasTiming
+          ? findActiveCue(cueIndex, update.positionMs, offsetMsRef.current)?.lineId ?? null
+          : null
+      setPlaybackUi((previous) => {
+        const base = previous.trackId === trackId ? previous : initialTrackPlaybackUiState
+        return {
+          ...base,
+          trackId,
+          isPlaybackActive: update.active,
+          isPlaying: update.isPlaying,
+          activeLineId: nextActiveLine,
+        }
+      })
+    },
+    [cueIndex, trackId],
+  )
+
+  const handleOffsetChange = useCallback(
+    (nextOffsetMs: number) => {
+      offsetMsRef.current = nextOffsetMs
+      const nextActiveLine =
+        playbackRef.current.active && cueIndex?.hasTiming
+          ? findActiveCue(cueIndex, playbackRef.current.positionMs, nextOffsetMs)?.lineId ?? null
+          : null
+      setPlaybackUi((previous) => {
+        const base = previous.trackId === trackId ? previous : initialTrackPlaybackUiState
+        return {
+          ...base,
+          trackId,
+          offsetMs: nextOffsetMs,
+          activeLineId: playbackRef.current.active ? nextActiveLine : base.activeLineId,
+        }
+      })
+    },
+    [cueIndex, trackId],
+  )
+
+  const sampleHalationFrame = useCallback((): ReactiveFrame | null => {
+    const live = playbackRef.current
+    if (!live.isPlaying) return null
+    if (live.reactivity === 'audio') {
+      const audioFrame = companionRef.current?.sampleAudioFrame()
+      if (audioFrame) return audioFrame
+    }
+    if (cueIndex) {
+      return sampleLyricReactiveFrame(cueIndex, live.positionMs, offsetMs, live.isPlaying)
+    }
+    return null
+  }, [cueIndex, offsetMs])
+
+  const sampleBlossomPulse = useCallback((): number => {
+    const frame = sampleHalationFrame()
+    if (!frame) return 0
+    return Math.min(1, frame.pulse[0] * 0.6 + frame.pulse[1] * 0.4 + frame.levels[0] * 0.35)
+  }, [sampleHalationFrame])
+
+  const handleHalationFallback = useCallback((reason: string) => {
+    setAtmosphere('blossoms')
+    setHalationNotice(reason)
+  }, [])
 
   if (state.selectedTrackId === trackId && state.lyricsStatus === 'error') {
     const kind = state.lyricsFailure?.kind ?? 'provider-unavailable'
     const [label, heading, explanation] = LYRICS_FAILURE_COPY[kind]
     let track = state.results.find((candidate) => candidate.id === trackId)
     if (!track && trackId?.startsWith('lrcmux:')) {
-      try { track = decodeLrcMuxTrackSummary(trackId) } catch { /* Invalid IDs have no safe identity. */ }
+      try {
+        track = decodeLrcMuxTrackSummary(trackId)
+      } catch {
+        /* Invalid IDs have no safe identity. */
+      }
     }
     const retrySeconds = Math.max(0, Math.ceil(((state.lyricsFailure?.retryAt ?? 0) - now) / 1000))
     return (
       <main id="main-content" className="reader-state" tabIndex={-1}>
         <AmbientLayer variant="reader" />
-        <div className="canopy-space canopy-space--reader" aria-hidden="true" />
-        <p className="eyebrow">{label}</p>
+        <p className="reader-state__label">{label}</p>
         <h1>{heading}</h1>
         {track ? <p>{track.title} — {track.artist}</p> : null}
         <p>{explanation}</p>
         <div className="reader-state__actions">
           {kind === 'not-found' || kind === 'provider-unavailable' ? (
-            <button type="button" disabled={retrySeconds > 0} onClick={() => setLyricsAttempt((value) => value + 1)}>
+            <button
+              type="button"
+              disabled={retrySeconds > 0}
+              onClick={() => setLyricsAttempt((value) => value + 1)}
+            >
               {retrySeconds > 0 ? `retry in ${retrySeconds}s` : 'retry lyrics'}
             </button>
           ) : null}
-          {track ? <a href={`https://genius.com/search?q=${encodeURIComponent(`${track.title} ${track.artist}`)}`} target="_blank" rel="noopener noreferrer">search Genius ↗</a> : null}
-          {track ? <a href={`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist}`)}`} target="_blank" rel="noopener noreferrer">find on Spotify ↗</a> : null}
+          {track ? (
+            <a
+              href={`https://genius.com/search?q=${encodeURIComponent(`${track.title} ${track.artist}`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              search Genius ↗
+            </a>
+          ) : null}
+          {track ? (
+            <a
+              href={`https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artist}`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              find on Spotify ↗
+            </a>
+          ) : null}
           <button type="button" onClick={() => navigate(returnUrl)}>Back to search</button>
         </div>
       </main>
@@ -483,9 +754,8 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
     return (
       <main id="main-content" className="reader-state" tabIndex={-1} aria-busy="true">
         <AmbientLayer variant="reader" />
-        <div className="canopy-space canopy-space--reader" aria-hidden="true" />
         <span className="reader-state__loader" aria-hidden="true" />
-        <p>Opening the lyric sheet…</p>
+        <p>opening the lyric sheet…</p>
       </main>
     )
   }
@@ -521,16 +791,16 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
         const prior = previous.trackId === trackId ? previous.response : null
         return {
           trackId,
-          // Finishing a request must not undo a return to lyrics while it loaded.
           mode: previous.mode,
           status: 'ready',
-          response: page === 1
-            ? payload
-            : {
-                ...payload,
-                comments: mergeComments(prior?.comments ?? [], payload.comments),
-                songUrl: payload.songUrl ?? prior?.songUrl,
-              },
+          response:
+            page === 1
+              ? payload
+              : {
+                  ...payload,
+                  comments: mergeComments(prior?.comments ?? [], payload.comments),
+                  songUrl: payload.songUrl ?? prior?.songUrl,
+                },
         }
       })
     } catch (error) {
@@ -574,15 +844,38 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
   }
 
   return (
-    <main id="main-content" className="reader-view" tabIndex={-1} data-focus={focusMode}>
-      <AmbientLayer variant="reader" />
-      <nav className="reader-tools" aria-label="Reader controls">
-        <button className="reader-tools__back" tabIndex={focusMode ? -1 : 0} type="button" onClick={() => navigate(returnUrl)}>
+    <main
+      ref={readerMainRef}
+      id="main-content"
+      className="reader-view"
+      tabIndex={-1}
+      data-focus={focusMode}
+      data-atmosphere={atmosphere}
+    >
+      {atmosphere === 'halation' ? (
+        <Suspense fallback={<AmbientLayer variant="reader" samplePulse={sampleBlossomPulse} />}>
+          <HalationCanvas
+            intensity={focusMode ? 'stage' : 'ambient'}
+            sampleFrame={sampleHalationFrame}
+            onFallback={handleHalationFallback}
+          />
+        </Suspense>
+      ) : (
+        <AmbientLayer variant="reader" samplePulse={sampleBlossomPulse} />
+      )}
+
+      <nav ref={readerToolsRef} className="reader-tools" aria-label="Reader controls">
+        <button
+          className="reader-tools__back"
+          tabIndex={focusMode ? -1 : 0}
+          type="button"
+          onClick={() => navigate(returnUrl)}
+        >
           <span aria-hidden="true">←</span>
           <span>Search</span>
         </button>
+
         <div className="reader-tools__end">
-          <ThemeToggle />
           {!focusMode ? (
             <div className="reader-mode-toggle" role="tablist" aria-label="Reader view">
               <button
@@ -613,10 +906,47 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
               </button>
             </div>
           ) : null}
+
+          <button
+            type="button"
+            className="reader-tool-btn"
+            aria-pressed={listenOpen}
+            onClick={() =>
+              setPlaybackUi((previous) => {
+                const base = previous.trackId === trackId ? previous : initialTrackPlaybackUiState
+                return { ...base, trackId, listenOpen: !base.listenOpen }
+              })
+            }
+          >
+            <span className="reader-tool-btn__mark" aria-hidden="true">
+              {isPlaying ? '●' : '▷'}
+            </span>
+            <span>Listen</span>
+          </button>
+
+          <button
+            type="button"
+            className="reader-tool-btn"
+            aria-pressed={atmosphere === 'halation'}
+            title={halationNotice ?? 'Switch between sakura blossoms and Halation optics'}
+            onClick={() => {
+              setHalationNotice(null)
+              setAtmosphere((current) => (current === 'halation' ? 'blossoms' : 'halation'))
+            }}
+          >
+            <span className="reader-tool-btn__mark" aria-hidden="true">
+              {atmosphere === 'halation' ? '✦' : '❀'}
+            </span>
+            <span>{atmosphere === 'halation' ? 'Halation' : 'Blossoms'}</span>
+          </button>
+
           <FocusModeToggle isFocused={focusMode} onToggle={setFocus} />
+          <ThemeToggle />
         </div>
       </nav>
+
       <div className="canopy-space canopy-space--reader" aria-hidden="true" />
+
       <section
         id="reader-lyrics-panel"
         role="tabpanel"
@@ -625,9 +955,18 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
       >
         <LyricReader
           document={document}
-          state={{ focusMode }}
+          state={{
+            focusMode,
+            activeLineId: isPlaybackActive ? activeLineId : null,
+            canSeek: isPlaybackActive,
+            autoFollow: isPlaying && autoFollow,
+          }}
+          onSeekLine={(timeMs) => {
+            companionRef.current?.seekTo(Math.max(0, timeMs + offsetMs))
+          }}
         />
       </section>
+
       {!focusMode ? (
         <CommentsPanel
           status={comments.status}
@@ -641,6 +980,25 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
           }}
         />
       ) : null}
+
+      <CompanionDock
+        key={document.track.id}
+        track={document.track}
+        hasTimedLyrics={Boolean(cueIndex?.hasTiming)}
+        isOpen={listenOpen}
+        onClose={() =>
+          setPlaybackUi((previous) => {
+            const base = previous.trackId === trackId ? previous : initialTrackPlaybackUiState
+            return { ...base, trackId, listenOpen: false }
+          })
+        }
+        autoFollow={autoFollow}
+        onAutoFollowChange={setAutoFollow}
+        offsetMs={offsetMs}
+        onOffsetChange={handleOffsetChange}
+        onPlaybackChange={handlePlaybackChange}
+        controlRef={companionRef}
+      />
     </main>
   )
 }
@@ -657,13 +1015,15 @@ function normalizeCommentsResponse(value: unknown): GeniusCommentsResponse {
       if (!comment || typeof comment !== 'object') return []
       const item = comment as Record<string, unknown>
       if (typeof item.id !== 'string' || typeof item.body !== 'string' || typeof item.author !== 'string') return []
-      return [{
-        id: item.id,
-        body: item.body,
-        author: item.author,
-        avatarUrl: typeof item.avatarUrl === 'string' ? item.avatarUrl : undefined,
-        score: typeof item.score === 'number' ? item.score : undefined,
-      }]
+      return [
+        {
+          id: item.id,
+          body: item.body,
+          author: item.author,
+          avatarUrl: typeof item.avatarUrl === 'string' ? item.avatarUrl : undefined,
+          score: typeof item.score === 'number' ? item.score : undefined,
+        },
+      ]
     }),
     nextPage: typeof record.nextPage === 'number' && record.nextPage > 0 ? record.nextPage : undefined,
   }

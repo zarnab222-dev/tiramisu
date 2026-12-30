@@ -1,5 +1,6 @@
 import type {
   LyricDocument,
+  LyricLine,
   LyricsProvider,
   LyricsSearchField,
   TrackSummary,
@@ -140,9 +141,10 @@ export class LrcLibLyricsProvider implements LyricsProvider {
       )
     }
 
-    const lines = normalizePlainLyrics(result.plainLyrics)
-    const normalizedLines = lines.length > 0 ? lines : normalizeSyncedLyrics(result.syncedLyrics)
-    if (normalizedLines.length === 0) {
+    const synced = normalizeSyncedLyrics(result.syncedLyrics)
+    const lines = synced.length ? synced : splitSemanticLines(result.plainLyrics ?? '')
+      .map((text, index) => ({ id: String(index + 1), text }))
+    if (lines.length === 0) {
       throw new LrcLibLyricsUnavailableError(
         `LRCLIB returned no lyrics for "${result.trackName}".`,
       )
@@ -151,7 +153,7 @@ export class LrcLibLyricsProvider implements LyricsProvider {
     return {
       track: toTrackSummary(result),
       attribution: { name: 'LRCLIB', url: 'https://lrclib.net' },
-      lines: normalizedLines.map((text, index) => ({ id: String(index + 1), text })),
+      lines,
     }
   }
 
@@ -221,7 +223,7 @@ function parseResult(value: unknown, location: string): LrcLibResult {
   const albumName = parseNullableString(value.albumName, `${location}.albumName`)
   const instrumental = parseOptionalBoolean(value.instrumental, `${location}.instrumental`) ?? false
   const plainLyrics = parseNullableString(value.plainLyrics, `${location}.plainLyrics`)
-  const syncedLyrics = parseNullableString(value.syncedLyrics, `${location}.syncedLyrics`)
+  const syncedLyrics = typeof value.syncedLyrics === 'string' ? value.syncedLyrics : null
 
   const durationSeconds = typeof value.duration === 'number' && Number.isFinite(value.duration) && value.duration > 0
     ? value.duration : undefined
@@ -263,24 +265,31 @@ function parseOptionalBoolean(value: unknown, location: string): boolean | null 
   return value
 }
 
-function normalizePlainLyrics(value: string | null): string[] {
-  if (!value) return []
-  return splitSemanticLines(value)
-}
-
-function normalizeSyncedLyrics(value: string | null): string[] {
+function normalizeSyncedLyrics(value: string | null): LyricLine[] {
   if (!value) return []
 
-  // LRCLIB uses [mm:ss.xx], while accepting an optional hour component keeps
-  // this tolerant of valid LRC produced by other clients.
-  const timestamp = /\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?\]/g
-  const metadata = /^\s*\[[a-z][a-z\d_-]*:[^\]]*\]\s*/i
-
-  return value
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((line) => line.replace(timestamp, '').replace(metadata, '').trim())
-    .filter(Boolean)
+  // The file-wide offset may appear after the first verse.
+  const offset = Number(value.match(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im)?.[1] ?? 0)
+  const offsetMs = Number.isSafeInteger(offset) ? offset : 0
+  const timestamp = /^\[(?:(\d{1,3}):)?(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?\]\s*/
+  const lines: LyricLine[] = []
+  for (let text of splitSemanticLines(value)) {
+    const times: number[] = []
+    let match
+    while ((match = timestamp.exec(text))) {
+      const [, hours, minutes, seconds, fraction = ''] = match
+      if (hours && !/^[0-5]\d$/.test(minutes)) break
+      const totalSeconds = (Number(hours ?? 0) * 60 + Number(minutes)) * 60 + Number(seconds)
+      times.push(Math.max(0, totalSeconds * 1000 + Number(fraction.padEnd(3, '0')) + offsetMs))
+      text = text.slice(match[0].length)
+    }
+    if (!times.length || !text || /^\[(?:[a-z][\w-]*:|\d+:)/i.test(text)) continue
+    const [timeMs, ...additionalTimesMs] = times
+    const line: LyricLine = { id: String(lines.length + 1), text, timeMs }
+    if (additionalTimesMs.length) line.additionalTimesMs = additionalTimesMs.sort((a, b) => a - b)
+    lines.push(line)
+  }
+  return lines
 }
 
 function splitSemanticLines(value: string): string[] {

@@ -20,6 +20,9 @@ export type LyricsSearchField = 'smart' | 'title' | 'artist'
 export interface LyricLine {
   id: string
   text: string
+  timeMs?: number
+  endMs?: number
+  additionalTimesMs?: readonly number[]
 }
 
 /** A complete lyric sheet for one track. */

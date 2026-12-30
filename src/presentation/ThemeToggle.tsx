@@ -33,7 +33,10 @@ export function ThemeToggle() {
                 checked={preference === value}
                 onChange={() => setPreference(value)}
               />
-              <span>{label}</span>
+              <span>
+                <span className="theme-toggle__dot" aria-hidden="true" />
+                {label}
+              </span>
             </label>
           )
         })}

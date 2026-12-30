@@ -8,8 +8,8 @@ export type ResolvedTheme = (typeof RESOLVED_THEMES)[number]
 
 /** Colors used by the browser UI (and the address-bar theme-color metadata). */
 export const THEME_COLORS: Record<ResolvedTheme, string> = {
-  light: '#eae8f2',
-  dark: '#262333',
+  light: '#fbf4f6',
+  dark: '#140d12',
 }
 
 export interface ThemeEnvironment {

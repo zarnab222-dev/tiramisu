@@ -12,7 +12,7 @@ export function FocusModeToggle({ isFocused, onToggle }: FocusModeToggleProps) {
       onClick={() => onToggle(!isFocused)}
     >
       <span className="focus-mode-toggle__mark" aria-hidden="true">
-        {isFocused ? '−' : '+'}
+        {isFocused ? '●' : '○'}
       </span>
       <span>{isFocused ? 'Exit focus' : 'Focus reading'}</span>
     </button>

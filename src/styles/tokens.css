@@ -1,0 +1,88 @@
+/*
+ * tiramisu design tokens
+ *
+ * Visual direction: botanical sakura paper (light) & midnight camellia darkroom (somber).
+ * Deutan-safe accessibility: every foreground ink and accent hits >= 4.5:1 luminance
+ * contrast against every reading surface, and every active/selected state pairs luminance
+ * with a non-hue cue (weight, underline, hairline bar, or filled/hollow petal marker).
+ */
+
+:root,
+html[data-theme='light'] {
+  --paper: #fbf4f6;
+  --paper-light: #fff9fa;
+  --paper-deep: #f0e1e6;
+  --surface: #f7ecef;
+  --surface-solid: #fff9fa;
+  --surface-muted: #efe0e6;
+  --dock-bg: rgb(255 249 250 / 84%);
+  --sheet-bg: rgb(251 244 246 / 84%);
+
+  --ink: #21141a;
+  --ink-soft: #59414c;
+  --ink-faint: #705562;
+  --accent: #a62c5b;
+  --accent-deep: #851f47;
+  --accent-wash: rgb(166 44 91 / 10%);
+  --gold: #845718;
+  --focus-ring: #a62c5b;
+
+  --line: rgb(33 20 26 / 12%);
+  --line-strong: rgb(33 20 26 / 26%);
+  --rim: rgb(255 255 255 / 72%);
+  --shadow: rgb(42 18 30 / 8%);
+  --halo: 0 0 18px rgb(251 244 246 / 92%), 0 0 6px rgb(251 244 246 / 96%);
+
+  --petal-1: #f5b8cd;
+  --petal-2: #e78dab;
+  --petal-3: #d66891;
+  --petal-4: #f2cfd9;
+
+  --font-ui: 'Allo', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: var(--font-ui);
+
+  /* 3-step body typography discipline (hero display & masthead exempt) */
+  --text-heading: clamp(1.25rem, 2.2vw, 1.55rem);
+  --text-body: 1rem;
+  --text-sm: 0.84rem;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.24, 0.5, 1);
+
+  color: var(--ink);
+  background: var(--paper);
+  color-scheme: light;
+}
+
+html[data-theme='dark'] {
+  --paper: #140d12;
+  --paper-light: #1e141b;
+  --paper-deep: #2a1b25;
+  --surface: #1d131a;
+  --surface-solid: #221720;
+  --surface-muted: #2d1e29;
+  --dock-bg: rgb(26 17 24 / 82%);
+  --sheet-bg: rgb(20 13 18 / 78%);
+
+  --ink: #faf0f3;
+  --ink-soft: #d5bbc6;
+  --ink-faint: #b395a3;
+  --accent: #f498b9;
+  --accent-deep: #f9b5ce;
+  --accent-wash: rgb(244 152 185 / 14%);
+  --gold: #f2cd8c;
+  --focus-ring: #f7b3cc;
+
+  --line: rgb(250 240 243 / 13%);
+  --line-strong: rgb(250 240 243 / 28%);
+  --rim: rgb(255 235 242 / 9%);
+  --shadow: rgb(4 1 4 / 42%);
+  --halo: 0 0 22px rgb(20 13 18 / 92%), 0 0 8px rgb(20 13 18 / 96%);
+
+  --petal-1: #f5aac4;
+  --petal-2: #e37ba2;
+  --petal-3: #c95884;
+  --petal-4: #f2d2be;
+
+  color-scheme: dark;
+}

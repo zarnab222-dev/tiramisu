@@ -83,7 +83,7 @@ async function checkTrack(track) {
   url.searchParams.set('title', track.title)
   url.searchParams.set('artist', track.artist)
   url.searchParams.set('format', 'json')
-  url.searchParams.set('level', 'none')
+  url.searchParams.set('level', 'line')
 
   try {
     const response = await fetch(url, {

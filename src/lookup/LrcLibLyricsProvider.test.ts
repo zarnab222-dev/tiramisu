@@ -109,11 +109,12 @@ describe('LrcLibLyricsProvider', () => {
     )
   })
 
-  it('falls back to synced lyrics and strips timestamps and metadata tags', async () => {
+  it('prefers timed text without matching plain lines by index', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
       response(
         result(202, {
-          syncedLyrics: '[ar:Invented Artist]\n[00:01.20]  Invented synced line\n[01:02.3][01:04.5]Another synced line',
+          plainLyrics: 'Different version',
+          syncedLyrics: '\uFEFF[ar:Invented Artist]\r\n[ti:Title]\r[00:00] Opening\n[00:01.20]  Invented synced line\n[01:02.3][01:04.5][00:04]Another synced line',
         }),
       ),
     )
@@ -121,11 +122,44 @@ describe('LrcLibLyricsProvider', () => {
 
     await expect(provider.getLyrics('lrclib:202')).resolves.toMatchObject({
       lines: [
-        { id: '1', text: 'Invented synced line' },
-        { id: '2', text: 'Another synced line' },
+        { id: '1', text: 'Opening', timeMs: 0 },
+        { id: '2', text: 'Invented synced line', timeMs: 1200 },
+        { id: '3', text: 'Another synced line', timeMs: 62300, additionalTimesMs: [4000, 64500] },
       ],
     })
   })
+
+  it('parses hours and fractional seconds exactly and drops invalid or empty lines', async () => {
+    const syncedLyrics = [
+      '[01:02.34] First', '[01:02.345]Second', '[1:02:03.4] Third', '[00:00.001]Fourth',
+      '[01:60] bad seconds', '[1:64:04.2] bad minutes', 'unmarked', '[02:02.02] ',
+      '[00:00][ar:metadata]', '[00:00][00:72] malformed', '[1:02.3456] bad precision',
+    ].join('\n')
+    const fetch = vi.fn().mockResolvedValue(response(result(203, { syncedLyrics })))
+    expect((await new LrcLibLyricsProvider({ fetch }).getLyrics('lrclib:203')).lines).toEqual([
+      { id: '1', text: 'First', timeMs: 62340 },
+      { id: '2', text: 'Second', timeMs: 62345 },
+      { id: '3', text: 'Third', timeMs: 3723400 },
+      { id: '4', text: 'Fourth', timeMs: 1 },
+    ])
+  })
+
+  it.each([
+    ['+150', 250, 1150], ['-250', 0, 750], ['bad', 100, 1000],
+  ])('applies a global offset of %s to every timestamp', async (offset, timeMs, repeat) => {
+    const syncedLyrics = '[00:00.1][00:01]Test\n[offset:' + offset + ']'
+    const fetch = vi.fn().mockResolvedValue(response(result(204, { syncedLyrics })))
+    expect((await new LrcLibLyricsProvider({ fetch }).getLyrics('lrclib:204')).lines).toEqual([
+      { id: '1', text: 'Test', timeMs, additionalTimesMs: [repeat] },
+    ])
+  })
+
+  it.each([null, {}, 12, 'plain text', '[ar:Artist]\n[00:12]', '[1:xx] broken', '[00:99.44] bad'])
+    ('falls back to plain text when timing is unusable (%j)', async (syncedLyrics) => {
+      const fetch = vi.fn().mockResolvedValue(response(result(205, { syncedLyrics, plainLyrics: ' Plain ' })))
+      expect((await new LrcLibLyricsProvider({ fetch }).getLyrics('lrclib:205')).lines)
+        .toStrictEqual([{ id: '1', text: 'Plain' }])
+    })
 
   it('reports instrumental and missing-lyrics results as unavailable', async () => {
     const fetch = vi
