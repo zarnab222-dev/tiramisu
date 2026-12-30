@@ -27,33 +27,11 @@
   margin-bottom: 0.85rem;
 }
 
-.companion-dock__tabs {
-  display: inline-flex;
-  gap: 0.15rem;
-  padding: 0.18rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-solid);
-}
-
-.companion-dock__tabs button {
-  min-height: 2rem;
-  padding: 0.3rem 0.72rem;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  text-transform: lowercase;
-  cursor: pointer;
-  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
-}
-
-.companion-dock__tabs button[aria-selected='true'] {
+.companion-dock__heading {
   color: var(--ink);
+  font-size: var(--text-sm);
   font-weight: 600;
-  background: var(--accent-wash);
+  text-transform: lowercase;
 }
 
 .companion-dock__close {
@@ -104,57 +82,6 @@
   background: var(--accent);
 }
 
-/* YouTube section */
-.companion-dock__featured {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
-  padding: 0.65rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-solid);
-}
-
-.companion-dock__featured-copy {
-  min-width: 0;
-  display: grid;
-  gap: 0.1rem;
-}
-
-.companion-dock__featured-copy strong {
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.companion-dock__featured-copy span {
-  color: var(--ink-faint);
-  font-size: 0.78rem;
-}
-
-.companion-dock__form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.4rem;
-  margin-bottom: 0.65rem;
-}
-
-.companion-dock__form input {
-  min-width: 0;
-  min-height: 2.65rem;
-  padding: 0.45rem 0.75rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--surface-solid);
-  color: var(--ink);
-  font-size: var(--text-sm);
-}
-
-.companion-dock__form input::placeholder {
-  color: var(--ink-faint);
-}
-
 .companion-dock__btn {
   display: inline-flex;
   align-items: center;
@@ -193,47 +120,6 @@
   border-color: var(--accent);
   background: var(--accent);
   color: var(--surface-solid);
-}
-
-/* Visible >= 200x200 compliant YouTube player viewport */
-.companion-dock__yt-frame {
-  position: relative;
-  width: 100%;
-  min-width: 220px;
-  min-height: 200px;
-  aspect-ratio: 16 / 9;
-  margin: 0.75rem 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--paper-deep);
-}
-
-.companion-dock__yt-frame iframe {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-
-.companion-dock__links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: var(--text-sm);
-  color: var(--ink-soft);
-}
-
-.companion-dock__links a {
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-
-.companion-dock__links a:hover {
-  color: var(--accent);
 }
 
 .companion-dock__error {

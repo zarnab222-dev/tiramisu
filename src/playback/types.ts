@@ -1,20 +1,12 @@
-export type PlaybackSourceKind = 'youtube' | 'local'
 export type PlaybackStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'ended' | 'error'
-export type ReactivitySource = 'idle' | 'lyrics' | 'audio'
+
+export type ReactivitySource = 'idle' | 'audio'
 
 export interface ReactiveFrame {
+  /** 4-band energy [bass, low-mid, high-mid, treble], 0..1.18 */
   levels: [number, number, number, number]
-  /** Four Halation vec4s, each carrying glow, shock, heat and wave progress. */
+  /** 4 orbs x 4 floats: [irradiance, thrust, tail, wave] */
   beats: Float32Array
+  /** [macroFlash, macroTail, kick, edge] */
   pulse: Float32Array
-}
-
-export interface PlaybackSnapshot {
-  kind: PlaybackSourceKind
-  status: PlaybackStatus
-  positionMs: number
-  durationMs: number | null
-  error?: string
-  title?: string
-  videoId?: string
 }

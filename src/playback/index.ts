@@ -1,4 +1,18 @@
-export type * from './types'
-export * from './lyricCueIndex'
-export * from './youtube'
-export * from './localAudio'
+export type {
+  PlaybackStatus,
+  ReactiveFrame,
+  ReactivitySource,
+} from './types'
+
+export {
+  buildLyricCueIndex,
+  findActiveCue,
+  sampleLyricReactiveFrame,
+  type LyricCue,
+  type LyricCueIndex,
+} from './lyricCueIndex'
+
+export {
+  createLocalAudioEngine,
+  type LocalAudioEngine,
+} from './localAudio'

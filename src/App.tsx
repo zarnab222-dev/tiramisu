@@ -315,7 +315,7 @@ function SearchView({
               Search the lyric sheets
             </label>
             <p className="search-form__lede">
-              lyric sheets set like print, with cherry blossoms, optional listening sync, and halation light.
+              lyric sheets set cleanly, with cherry blossoms, local audio sync, and halation light.
             </p>
             <fieldset className="search-form__modes">
               <legend>Search by</legend>
@@ -983,7 +983,6 @@ function LyricsView({ provider, state, dispatch, returnUrl }: LyricsViewProps) {
 
       <CompanionDock
         key={document.track.id}
-        track={document.track}
         hasTimedLyrics={Boolean(cueIndex?.hasTiming)}
         isOpen={listenOpen}
         onClose={() =>
